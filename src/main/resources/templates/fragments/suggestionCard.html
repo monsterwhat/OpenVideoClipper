@@ -1,6 +1,6 @@
 <div class="card suggestion-card {#if s.isSelected}selected{/if}"
      data-suggestion-id="{s.id}"
-     hx-post="/job/{s.job.id}/suggestions/{s.id}/toggle"
+     hx-post="/job/{jobId}/suggestions/{s.id}/toggle"
      hx-target="this"
      hx-swap="outerHTML"
      hx-indicator="closest .column">
@@ -29,11 +29,14 @@
                 <p class="subtitle is-6 has-text-grey">
                     {s.formattedStart} - {s.formattedEnd}
                     <span class="tag is-light">{s.formattedDuration}</span>
+                    {#if s.momentScore}
+                    <span class="tag is-primary is-light">Score {s.momentScorePercent}%</span>
+                    {/if}
                 </p>
             </div>
             <div class="media-right" style="display: flex; flex-direction: column; gap: 0.25rem;">
                 <button class="button is-small {#if s.isLocked}is-info{/if}"
-                        hx-post="/job/{s.job.id}/suggestions/{s.id}/lock"
+                        hx-post="/job/{jobId}/suggestions/{s.id}/lock"
                         hx-target="closest .suggestion-card"
                         hx-swap="outerHTML"
                         title="{#if s.isLocked}Unlock to allow re-analysis to replace{/if}">

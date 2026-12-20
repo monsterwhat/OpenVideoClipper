@@ -15,15 +15,12 @@
     <p class="subtitle has-text-grey">The original video file was not found. Browse to select its new location.</p>
     <p class="has-text-grey">Original path: <code>{job.filePath}</code></p>
 
-    {#if param.error}
+    {#if error}
     <div class="notification is-danger" style="margin-top: 16px;">
-        {param.error}
+        {error}
     </div>
     {/if}
 
-    {#set actionUrl="/job/{job.id}/relocate" /}
-    {#set formId="relocate-file-form" /}
-    {#set buttonText="Select This File" /}
     {#include fragments/selectFileForm.html /}
 </div>
 {/}

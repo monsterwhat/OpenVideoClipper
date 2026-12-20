@@ -6,6 +6,7 @@ import com.openvideoclipper.processing.JobExecutionManager;
 import com.openvideoclipper.processing.LLMProvider;
 import com.openvideoclipper.processing.LLMProviderFactory;
 import com.openvideoclipper.processing.TranscriptionProviderFactory;
+import com.openvideoclipper.repository.AnalysisEventRepository;
 import com.openvideoclipper.repository.ClipSuggestionRepository;
 import com.openvideoclipper.repository.SceneBoundaryRepository;
 import com.openvideoclipper.repository.TranscriptionChunkRepository;
@@ -15,9 +16,15 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.openvideoclipper.service.analysis.AnalysisProvider;
 import com.openvideoclipper.service.analysis.AnalysisService;
 import com.openvideoclipper.service.analysis.VisionAnalysisProvider;
+import com.openvideoclipper.service.transcription.FasterWhisperTranscriptionProvider;
+import com.openvideoclipper.service.transcription.ParakeetTranscriptionProvider;
 import com.openvideoclipper.service.transcription.TranscriptionProvider;
 import static com.openvideoclipper.utils.LogUtil.info;
+import static com.openvideoclipper.utils.LogUtil.warn;
 import static com.openvideoclipper.utils.LogUtil.error;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.function.Consumer;
 import io.quarkus.arc.Arc;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -51,6 +58,12 @@ public class VideoService {
 
     @Inject
     SceneBoundaryRepository sceneRepo;
+
+    @Inject
+    AnalysisEventRepository analysisEventRepo;
+
+    @Inject
+    MomentScoringService momentScoringService;
 
     @Inject
     TransactionSynchronizationRegistry txSync;
@@ -105,8 +118,10 @@ public class VideoService {
                 info("[VideoService] Startup: reset complete, tx committed");
             }
         } catch (Exception e) {
-            try { if (ownTx) transaction.rollback(); } catch (Exception ignored) {}
-            info("[VideoService] Startup: failed to reset stuck jobs: " + e.getMessage());
+            try { if (ownTx) transaction.rollback(); } catch (Exception rollbackErr) {
+                error("[VideoService] Startup: rollback failed: " + rollbackErr.getMessage(), rollbackErr);
+            }
+            error("[VideoService] Startup: failed to reset stuck jobs: " + e.getMessage(), e);
         }
     }
 
@@ -137,13 +152,11 @@ public class VideoService {
             info("[VideoService] uploadVideo: complete for job " + jobId);
             return updated;
         } catch (Exception e) {
-            try { transaction.rollback(); } catch (Exception ignored) {}
-            info("[VideoService] uploadVideo: failed - " + e.getMessage());
-            VideoJob failed = new VideoJob();
-            failed.setOriginalFilename(filename);
-            failed.setStatus(JobStatus.FAILED);
-            failed.setErrorMessage("Upload failed: " + e.getMessage());
-            return failed;
+            try { transaction.rollback(); } catch (Exception rollbackErr) {
+                error("[VideoService] uploadVideo: rollback failed: " + rollbackErr.getMessage(), rollbackErr);
+            }
+            error("[VideoService] uploadVideo: failed - " + e.getMessage(), e);
+            throw new RuntimeException("Upload failed: " + e.getMessage(), e);
         }
     }
 
@@ -163,10 +176,24 @@ public class VideoService {
             transaction.commit();
             info("[VideoService] createJobFromLocalFile: job created, id=" + job.getId());
         } catch (Exception e) {
-            try { transaction.rollback(); } catch (Exception ignored) {}
-            info("[VideoService] createJobFromLocalFile: failed - " + e.getMessage());
+            try { transaction.rollback(); } catch (Exception rollbackErr) {
+                error("[VideoService] createJobFromLocalFile: rollback failed: " + rollbackErr.getMessage(), rollbackErr);
+            }
+            error("[VideoService] createJobFromLocalFile: failed - " + e.getMessage(), e);
             job.setStatus(JobStatus.FAILED);
-            job.setErrorMessage("Failed to read video duration: " + e.getMessage());
+            String message = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+            job.setErrorMessage("Failed to read video duration: " + message);
+            try {
+                transaction.begin();
+                jobRepo.persist(job);
+                transaction.commit();
+            } catch (Exception persistErr) {
+                try { transaction.rollback(); } catch (Exception rollbackErr) {
+                    error("[VideoService] createJobFromLocalFile: rollback failed: " + rollbackErr.getMessage(), rollbackErr);
+                }
+                error("[VideoService] createJobFromLocalFile: could not persist failed job: " + persistErr.getMessage(), persistErr);
+                throw new RuntimeException("Failed to create job from local file: " + message, persistErr);
+            }
         }
         return job;
     }
@@ -184,12 +211,15 @@ public class VideoService {
             VideoJob job = jobRepo.findById(jobId);
             if (job == null) { transaction.rollback(); info("[VideoService] deleteJob: job not found"); return; }
             sceneRepo.deleteByJobId(jobId);
+            analysisEventRepo.deleteByJobId(jobId);
             jobRepo.delete(job);
             transaction.commit();
             info("[VideoService] deleteJob: DB record deleted");
         } catch (Exception e) {
-            try { transaction.rollback(); } catch (Exception ignored) {}
-            info("[VideoService] deleteJob: DB delete failed - " + e.getMessage());
+            try { transaction.rollback(); } catch (Exception rollbackErr) {
+                error("[VideoService] deleteJob: rollback failed: " + rollbackErr.getMessage(), rollbackErr);
+            }
+            error("[VideoService] deleteJob: DB delete failed - " + e.getMessage(), e);
             throw new RuntimeException("Failed to delete job: " + e.getMessage(), e);
         }
         try {
@@ -204,7 +234,7 @@ public class VideoService {
                 info("[VideoService] deleteJob: project directory not found on disk");
             }
         } catch (IOException e) {
-            info("[VideoService] deleteJob: failed to delete project directory - " + e.getMessage());
+            warn("[VideoService] deleteJob: failed to delete project directory - " + e.getMessage());
         }
     }
 
@@ -370,7 +400,20 @@ public class VideoService {
             int suggestionCount = refreshed.getSuggestions() != null ? refreshed.getSuggestions().size() : 0;
             boolean hasSuggestions = suggestionCount > 0;
             String analysisPrompt = refreshed.getAnalysisPrompt();
-            
+            JobStatus statusBeforeAnalysis = refreshed.getStatus();
+            String videoFilePath = refreshed.getFilePath();
+            String audioFilePath = refreshed.getAudioFilePath();
+            List<LLMProvider.Suggestion> lockedClips = new ArrayList<>();
+            if (refreshed.getSuggestions() != null) {
+                for (var cs : refreshed.getSuggestions()) {
+                    if (Boolean.TRUE.equals(cs.getIsLocked())) {
+                        lockedClips.add(new LLMProvider.Suggestion(
+                            cs.getStartTimeSeconds(), cs.getEndTimeSeconds(),
+                            cs.getTitle(), cs.getReason(), cs.getConfidenceScore()));
+                    }
+                }
+            }
+
             // All reads done — close the read transaction
             transaction.commit();
             info("[VideoService] continueProcessingImpl: after transcription step - transcriptionText=" + (transcriptionText != null ? transcriptionText.length() + " chars" : "null") + ", suggestions=" + suggestionCount);
@@ -378,14 +421,29 @@ public class VideoService {
             if (transcriptionText != null && !transcriptionText.isBlank()) {
                 // Always run LLM if status is ANALYZING (re-analysis requested),
                 // even if locked suggestions exist from a previous run.
-                if (!hasSuggestions || refreshed.getStatus() == JobStatus.ANALYZING) {
-                    info("[VideoService] continueProcessingImpl: suggestions missing, running LLM...");
-                    TranscriptionProvider.TranscriptionResult transcription;
+                if (!hasSuggestions || statusBeforeAnalysis == JobStatus.ANALYZING) {
+                    info("[VideoService] continueProcessingImpl: running analysis pipeline...");
+                    List<TranscriptionProvider.WordTimestamp> words = List.of();
                     if (wordTimestampsJson != null && !wordTimestampsJson.isBlank()) {
-                        List<TranscriptionProvider.WordTimestamp> words = mapper.readValue(wordTimestampsJson, mapper.getTypeFactory().constructCollectionType(List.class, TranscriptionProvider.WordTimestamp.class));
-                        transcription = new TranscriptionProvider.TranscriptionResult(transcriptionText, words, durationSeconds != null ? durationSeconds : 0);
-                    } else {
-                        transcription = new TranscriptionProvider.TranscriptionResult(transcriptionText, List.of(), durationSeconds != null ? durationSeconds : 0);
+                        words = mapper.readValue(wordTimestampsJson,
+                            mapper.getTypeFactory().constructCollectionType(List.class, TranscriptionProvider.WordTimestamp.class));
+                    }
+                    if (words.isEmpty()) {
+                        words = buildWordsFromChunks(jobId);
+                    }
+                    if (words.isEmpty()) {
+                        words = approximateWords(transcriptionText, durationSeconds != null ? durationSeconds : 0);
+                    }
+                    TranscriptionProvider.TranscriptionResult transcription =
+                        new TranscriptionProvider.TranscriptionResult(transcriptionText, words,
+                            durationSeconds != null ? durationSeconds : 0);
+
+                    String effectivePrompt = analysisPrompt;
+                    if (effectivePrompt == null || effectivePrompt.isBlank()) {
+                        String defaultPrompt = config.getAnalysisPrompt();
+                        if (defaultPrompt != null && !defaultPrompt.isBlank()) {
+                            effectivePrompt = defaultPrompt;
+                        }
                     }
 
                     // Update database status so progress steps render correctly
@@ -398,67 +456,93 @@ public class VideoService {
 
                     executionManager.setPhase(jobId, "analyzing");
                     executionManager.updateProgress(jobId, 0);
+                    initAnalysisSteps(jobId);
+
                     // Non-fatal: on any failure suggestions simply proceed unsnapped
-                    runSceneDetection(jobId, refreshed.getFilePath());
+                    runSceneDetection(jobId, videoFilePath);
+                    runSpeakerDiarization(jobId, videoFilePath, audioFilePath);
+                    List<AnalysisEvent> audioEvents = runAudioEventAnalysis(jobId, videoFilePath, audioFilePath);
+                    List<LLMProvider.AudioEventInfo> llmAudioEvents = new ArrayList<>();
+                    for (AnalysisEvent ae : audioEvents) {
+                        llmAudioEvents.add(new LLMProvider.AudioEventInfo(
+                            ae.getStartTimeSeconds() != null ? ae.getStartTimeSeconds() : 0,
+                            ae.getEndTimeSeconds() != null ? ae.getEndTimeSeconds() : 0,
+                            ae.getLabel() != null ? ae.getLabel() : "Audio event",
+                            ae.getConfidence() != null ? ae.getConfidence() : 0.5));
+                    }
+
                     info("[VideoService] continueProcessingImpl: calling LLM for highlights...");
+                    executionManager.updateAnalysisStep(jobId, "llm", "LLM highlight extraction",
+                        "running", 0, "Preparing transcript");
                     LLMProvider provider = llmFactory.getProvider();
                     provider.setJobContext(jobId);
                     List<LLMProvider.Suggestion> highlights;
                     try {
-                        String effectivePrompt = null;
-                        if (analysisPrompt != null && !analysisPrompt.isBlank()) {
-                            effectivePrompt = analysisPrompt;
-                        } else {
-                            String defaultPrompt = config.getAnalysisPrompt();
-                            if (defaultPrompt != null && !defaultPrompt.isBlank()) {
-                                effectivePrompt = defaultPrompt;
-                            }
-                        }
                         if (effectivePrompt != null) {
                             info("[VideoService] continueProcessingImpl: with prompt=" + effectivePrompt);
-                            // Pass existing locked suggestions so the LLM avoids re-finding them
-                            List<LLMProvider.Suggestion> existingClips = new ArrayList<>();
-                            if (refreshed.getSuggestions() != null) {
-                                for (var cs : refreshed.getSuggestions()) {
-                                    if (Boolean.TRUE.equals(cs.getIsLocked())) {
-                                        existingClips.add(new LLMProvider.Suggestion(
-                                            cs.getStartTimeSeconds(), cs.getEndTimeSeconds(),
-                                            cs.getTitle(), cs.getReason(), cs.getConfidenceScore()));
-                                    }
-                                }
-                            }
-                            if (!existingClips.isEmpty()) {
-                                highlights = provider.extractHighlights(transcription, effectivePrompt, existingClips);
+                            if (!lockedClips.isEmpty()) {
+                                highlights = provider.extractHighlights(transcription, effectivePrompt, lockedClips, llmAudioEvents);
                             } else {
-                                highlights = provider.extractHighlights(transcription, effectivePrompt);
+                                highlights = provider.extractHighlights(transcription, effectivePrompt, List.of(), llmAudioEvents);
                             }
                         } else {
-                            highlights = provider.extractHighlights(transcription);
+                            highlights = provider.extractHighlights(transcription, null, List.of(), llmAudioEvents);
                         }
                     } finally {
                         provider.clearJobContext();
                     }
                     info("[VideoService] continueProcessingImpl: LLM returned " + highlights.size() + " suggestions");
+                    executionManager.updateAnalysisStep(jobId, "llm", "LLM highlight extraction",
+                        "completed", 100, highlights.size() + " candidate" + (highlights.size() == 1 ? "" : "s"));
+                    executionManager.updateProgress(jobId, 60);
 
+                    List<AnalysisEvent> visionAnalysisEvents = new ArrayList<>();
                     if (config.isVisionEnabled()) {
+                        executionManager.updateAnalysisStep(jobId, "vision", "Vision analysis",
+                            "running", 0, "Starting vision analysis");
                         List<AnalysisProvider.AnalysisEvent> visionEvents = new ArrayList<>();
                         visionProvider.setJobContext(jobId);
                         try {
                             List<AnalysisProvider.AnalysisResult> visionResults = analysisService.runAll(
-                                Path.of(refreshed.getFilePath()), null, List.of("vision"));
+                                Path.of(videoFilePath), null, List.of("vision"));
                             for (AnalysisProvider.AnalysisResult r : visionResults) {
                                 if (r != null && "vision".equals(r.type())) visionEvents.addAll(r.events());
                             }
                             info("[VideoService] continueProcessingImpl: vision returned " + visionEvents.size() + " events");
                             if (!visionEvents.isEmpty() && config.isVisionRefineEnabled()) {
-                                visionEvents = visionProvider.refineEvents(visionEvents, refreshed.getDurationSeconds());
+                                visionEvents = visionProvider.refineEvents(visionEvents, durationSeconds);
                                 info("[VideoService] continueProcessingImpl: vision refine kept " + visionEvents.size() + " events");
                             }
+                            executionManager.updateAnalysisStep(jobId, "vision", "Vision analysis",
+                                "completed", 100, visionEvents.size() + " visual event" + (visionEvents.size() == 1 ? "" : "s"));
                         } catch (Exception e) {
                             error("[VideoService] continueProcessingImpl: vision analysis failed, continuing with LLM suggestions only - " + e.getMessage(), e);
                             visionEvents = List.of();
+                            executionManager.updateAnalysisStep(jobId, "vision", "Vision analysis",
+                                "failed", 0, "Vision analysis failed (check logs)");
                         } finally {
                             visionProvider.clearJobContext();
+                        }
+                        for (AnalysisProvider.AnalysisEvent ev : visionEvents) {
+                            AnalysisEvent ae = new AnalysisEvent();
+                            ae.setType("vision");
+                            ae.setStartTimeSeconds(ev.start());
+                            ae.setEndTimeSeconds(ev.end());
+                            ae.setLabel(ev.label());
+                            ae.setConfidence(ev.confidence());
+                            String reason = "Visual moment detected by vision analysis";
+                            if (ev.metadata() != null && ev.metadata().get("reason") instanceof String rs && !rs.isBlank()) {
+                                reason = rs;
+                            }
+                            try {
+                                Map<String, Object> meta = new LinkedHashMap<>();
+                                meta.put("reason", reason);
+                                if (ev.metadata() != null) meta.putAll(ev.metadata());
+                                ae.setMetadataJson(mapper.writeValueAsString(meta));
+                            } catch (Exception e) {
+                                warn("[VideoService] Failed to serialize vision event metadata: " + e.getMessage());
+                            }
+                            visionAnalysisEvents.add(ae);
                         }
                         if (!visionEvents.isEmpty()) {
                             // ensure mutable
@@ -477,11 +561,24 @@ public class VideoService {
                             }
                             info("[VideoService] continueProcessingImpl: total suggestions after vision merge = " + highlights.size());
                         }
+                    } else {
+                        executionManager.updateAnalysisStep(jobId, "vision", "Vision analysis",
+                            "skipped", 0, "Disabled in settings");
                     }
 
+                    executionManager.updateAnalysisStep(jobId, "scoring", "Moment scoring",
+                        "running", 10, "Combining confidence, transcript and event signals");
+                    executionManager.setPhase(jobId, "scoring");
+                    executionManager.updateProgress(jobId, 90);
                     transaction.begin();
                     VideoJob j4 = jobRepo.findById(jobId);
                     List<SceneBoundary> scenes = sceneRepo.findByJobIdOrderBySceneIndex(jobId);
+                    List<AnalysisEvent> allEvents = new ArrayList<>(analysisEventRepo.findByJobIdOrderByStart(jobId));
+                    for (AnalysisEvent ae : visionAnalysisEvents) {
+                        ae.setJob(j4);
+                        analysisEventRepo.persist(ae);
+                        allEvents.add(ae);
+                    }
                     for (LLMProvider.Suggestion s : highlights) {
                         ClipSuggestion cs = new ClipSuggestion();
                         cs.setJob(j4);
@@ -492,16 +589,22 @@ public class VideoService {
                         cs.setConfidenceScore(s.confidence());
                         cs.setIsSelected(false);
                         snapSuggestionToScenes(cs, scenes);
+                        MomentScoringService.MomentScore score = momentScoringService.score(
+                            cs, words, scenes, allEvents, effectivePrompt);
+                        cs.setMomentScore(score.score());
+                        cs.setScoreBreakdown(momentScoringService.serializeBreakdown(score.contributions()));
                         suggestionRepo.persist(cs);
                         j4.getSuggestions().add(cs);
                     }
                     j4.setStatus(JobStatus.SUGGESTIONS_READY);
                     jobRepo.persist(j4);
                     transaction.commit();
+                    executionManager.updateAnalysisStep(jobId, "scoring", "Moment scoring",
+                        "completed", 100, "Scored " + highlights.size() + " highlight" + (highlights.size() == 1 ? "" : "s"));
                     info("[VideoService] continueProcessingImpl: suggestions saved, status=SUGGESTIONS_READY for job " + jobId);
                 } else {
                     info("[VideoService] continueProcessingImpl: suggestions already exist (" + suggestionCount + "), setting SUGGESTIONS_READY");
-                    try { transaction.begin(); } catch (Exception ignored) {}
+                    transaction.begin();
                     VideoJob j5 = jobRepo.findById(jobId);
                     j5.setStatus(JobStatus.SUGGESTIONS_READY);
                     jobRepo.persist(j5);
@@ -512,9 +615,11 @@ public class VideoService {
                 info("[VideoService] continueProcessingImpl: no transcription text available, skipping suggestions");
             }
         } catch (Exception e) {
-            info("[VideoService] continueProcessingImpl: failed");
-            e.printStackTrace();
-            try { transaction.rollback(); } catch (Exception ignored) {}
+            error("[VideoService] continueProcessingImpl: failed - " + e.getMessage(), e);
+            try { transaction.rollback(); } catch (Exception rollbackErr) {
+                error("[VideoService] continueProcessingImpl: rollback failed: " + rollbackErr.getMessage(), rollbackErr);
+            }
+            markRunningAnalysisStepsFailed(jobId, "Analysis failed");
             try {
                 transaction.begin();
                 VideoJob job = jobRepo.findById(jobId);
@@ -533,22 +638,57 @@ public class VideoService {
                 transaction.commit();
                 info("[VideoService] continueProcessingImpl: job set to FAILED");
             } catch (Exception ex) {
-                try { transaction.rollback(); } catch (Exception ignored) {}
-                info("[VideoService] continueProcessingImpl: error marking job as FAILED - " + ex.getMessage());
+                try { transaction.rollback(); } catch (Exception rollbackErr) {
+                    error("[VideoService] continueProcessingImpl: rollback failed: " + rollbackErr.getMessage(), rollbackErr);
+                }
+                error("[VideoService] continueProcessingImpl: error marking job as FAILED - " + ex.getMessage(), ex);
+            }
+        }
+    }
+
+    private void initAnalysisSteps(UUID jobId) {
+        executionManager.updateAnalysisStep(jobId, "scenes", "Scene detection", "pending", 0, "Waiting");
+        executionManager.updateAnalysisStep(jobId, "speakers", "Speaker diarization", "pending", 0, "Waiting");
+        executionManager.updateAnalysisStep(jobId, "audio_events", "Audio event analysis",
+            config.isAudioEventsEnabled() ? "pending" : "skipped", 0,
+            config.isAudioEventsEnabled() ? "Waiting" : "Disabled in settings");
+        executionManager.updateAnalysisStep(jobId, "llm", "LLM highlight extraction", "pending", 0, "Waiting");
+        if (config.isVisionEnabled()) {
+            executionManager.updateAnalysisStep(jobId, "vision", "Vision analysis", "pending", 0, "Waiting");
+        }
+        executionManager.updateAnalysisStep(jobId, "scoring", "Moment scoring", "pending", 0, "Waiting");
+    }
+
+    private void markRunningAnalysisStepsFailed(UUID jobId, String detail) {
+        for (JobExecutionManager.AnalysisStep step : executionManager.getAnalysisSteps(jobId)) {
+            if ("running".equals(step.status()) || "pending".equals(step.status())) {
+                executionManager.updateAnalysisStep(jobId, step.id(), step.label(),
+                    "running".equals(step.status()) ? "failed" : "skipped", step.progress(), detail);
             }
         }
     }
 
     private void runSceneDetection(UUID jobId, String videoFilePath) {
+        executionManager.updateAnalysisStep(jobId, "scenes", "Scene detection", "running", 5, "Starting PySceneDetect");
+        executionManager.setPhase(jobId, "detecting_scenes");
+        executionManager.updateProgress(jobId, 5);
         try {
-            if (!loadSceneBoundaries(jobId).isEmpty()) {
+            List<SceneBoundary> existing = loadSceneBoundaries(jobId);
+            if (!existing.isEmpty()) {
                 info("[VideoService] continueProcessingImpl: scene boundaries already exist, skipping scene detection");
+                executionManager.updateAnalysisStep(jobId, "scenes", "Scene detection",
+                    "completed", 100, existing.size() + " scene" + (existing.size() == 1 ? "" : "s") + " already detected");
                 return;
             }
             info("[VideoService] continueProcessingImpl: running scene detection for job " + jobId);
             List<AnalysisProvider.AnalysisResult> results = analysisService.runAll(
                 Path.of(videoFilePath), null, List.of("scenedetect")
             );
+            if (results.isEmpty()) {
+                executionManager.updateAnalysisStep(jobId, "scenes", "Scene detection",
+                    "skipped", 0, "PySceneDetect not available");
+                return;
+            }
             List<SceneBoundary> scenes = new ArrayList<>();
             for (AnalysisProvider.AnalysisResult result : results) {
                 if (result == null || !"scene_cut".equals(result.type())) {
@@ -566,6 +706,8 @@ public class VideoService {
             }
             if (scenes.isEmpty()) {
                 info("[VideoService] continueProcessingImpl: scene detection produced no boundaries, suggestions will not be snapped");
+                executionManager.updateAnalysisStep(jobId, "scenes", "Scene detection",
+                    "completed", 100, "No scene cuts detected");
                 return;
             }
             transaction.begin();
@@ -575,11 +717,195 @@ public class VideoService {
                 sceneRepo.persist(sb);
             }
             transaction.commit();
+            executionManager.updateAnalysisStep(jobId, "scenes", "Scene detection",
+                "completed", 100, scenes.size() + " scene" + (scenes.size() == 1 ? "" : "s") + " detected");
             info("[VideoService] continueProcessingImpl: saved " + scenes.size() + " scene boundaries for job " + jobId);
         } catch (Exception e) {
-            try { transaction.rollback(); } catch (Exception ignored) {}
+            try { transaction.rollback(); } catch (Exception rollbackErr) {
+                error("[VideoService] runSceneDetection: rollback failed: " + rollbackErr.getMessage(), rollbackErr);
+            }
+            executionManager.updateAnalysisStep(jobId, "scenes", "Scene detection",
+                "failed", 0, "Scene detection failed");
             error("[VideoService] continueProcessingImpl: scene detection failed, continuing without snapping - " + e.getMessage(), e);
         }
+    }
+
+    private void runSpeakerDiarization(UUID jobId, String videoFilePath, String audioFilePath) {
+        executionManager.updateAnalysisStep(jobId, "speakers", "Speaker diarization", "running", 5, "Checking pyannote.audio");
+        executionManager.setPhase(jobId, "diarizing_speakers");
+        executionManager.updateProgress(jobId, 15);
+        try {
+            Path videoPath = videoFilePath != null ? Path.of(videoFilePath) : null;
+            Path audioPath = audioFilePath != null && Files.exists(Path.of(audioFilePath))
+                ? Path.of(audioFilePath) : null;
+            if (audioPath == null && videoPath != null && Files.exists(videoPath)) {
+                audioPath = videoPath;
+            }
+            List<AnalysisProvider.AnalysisResult> results = analysisService.runAll(
+                videoPath, audioPath, List.of("diarization"));
+            if (results.isEmpty()) {
+                executionManager.updateAnalysisStep(jobId, "speakers", "Speaker diarization",
+                    "skipped", 0, "pyannote.audio not installed");
+                return;
+            }
+            List<AnalysisEvent> speakerEvents = new ArrayList<>();
+            for (AnalysisProvider.AnalysisResult result : results) {
+                if (result == null || !"speaker".equals(result.type())) continue;
+                for (AnalysisProvider.AnalysisEvent event : result.events()) {
+                    AnalysisEvent ae = new AnalysisEvent();
+                    ae.setType("speaker");
+                    ae.setStartTimeSeconds(event.start());
+                    ae.setEndTimeSeconds(event.end());
+                    ae.setLabel(event.label());
+                    ae.setConfidence(event.confidence());
+                    if (event.metadata() != null) {
+                        try {
+                            ae.setMetadataJson(mapper.writeValueAsString(event.metadata()));
+                        } catch (Exception serErr) {
+                            warn("[VideoService] Failed to serialize speaker metadata: " + serErr.getMessage());
+                        }
+                    }
+                    speakerEvents.add(ae);
+                }
+            }
+            if (speakerEvents.isEmpty()) {
+                executionManager.updateAnalysisStep(jobId, "speakers", "Speaker diarization",
+                    "completed", 100, "No speaker segments detected");
+                return;
+            }
+            transaction.begin();
+            VideoJob job = jobRepo.findById(jobId);
+            for (AnalysisEvent ae : speakerEvents) {
+                ae.setJob(job);
+                analysisEventRepo.persist(ae);
+            }
+            transaction.commit();
+            executionManager.updateAnalysisStep(jobId, "speakers", "Speaker diarization",
+                "completed", 100, speakerEvents.size() + " speaker segment" + (speakerEvents.size() == 1 ? "" : "s"));
+            info("[VideoService] continueProcessingImpl: saved " + speakerEvents.size() + " speaker segments for job " + jobId);
+        } catch (Exception e) {
+            try { transaction.rollback(); } catch (Exception rollbackErr) {
+                error("[VideoService] runSpeakerDiarization: rollback failed: " + rollbackErr.getMessage(), rollbackErr);
+            }
+            executionManager.updateAnalysisStep(jobId, "speakers", "Speaker diarization",
+                "failed", 0, "Speaker diarization failed");
+            error("[VideoService] continueProcessingImpl: speaker diarization failed, continuing without speaker labels - " + e.getMessage(), e);
+        }
+    }
+
+    private List<AnalysisEvent> runAudioEventAnalysis(UUID jobId, String videoFilePath, String audioFilePath) {
+        List<AnalysisEvent> persisted = new ArrayList<>();
+        if (!config.isAudioEventsEnabled()) {
+            executionManager.updateAnalysisStep(jobId, "audio_events", "Audio event analysis",
+                "skipped", 0, "Disabled in settings");
+            return persisted;
+        }
+        executionManager.updateAnalysisStep(jobId, "audio_events", "Audio event analysis",
+            "running", 5, "Checking audio event model...");
+        executionManager.setPhase(jobId, "analyzing_audio_events");
+        executionManager.updateProgress(jobId, 20);
+        try {
+            Path videoPath = videoFilePath != null ? Path.of(videoFilePath) : null;
+            Path audioPath = audioFilePath != null && Files.exists(Path.of(audioFilePath))
+                ? Path.of(audioFilePath) : null;
+            if (audioPath == null && videoPath != null && Files.exists(videoPath)) {
+                audioPath = videoPath;
+            }
+            List<AnalysisProvider.AnalysisResult> results = analysisService.runAll(
+                videoPath, audioPath, List.of("audio_events"), jobId);
+            if (results.isEmpty()) {
+                warn("[VideoService] Audio event analysis unavailable or failed; continuing without audio event signals. "
+                    + "Ensure torch/transformers/soundfile are installed and model '"
+                    + config.getAudioEventsModel() + "' can be loaded.");
+                executionManager.updateAnalysisStep(jobId, "audio_events", "Audio event analysis",
+                    "skipped", 0, "Unavailable (see logs / prerequisites)");
+                return persisted;
+            }
+            List<AnalysisEvent> audioEvents = new ArrayList<>();
+            for (AnalysisProvider.AnalysisResult result : results) {
+                if (result == null || !"audio".equals(result.type())) continue;
+                for (AnalysisProvider.AnalysisEvent event : result.events()) {
+                    AnalysisEvent ae = new AnalysisEvent();
+                    ae.setType("audio");
+                    ae.setStartTimeSeconds(event.start());
+                    ae.setEndTimeSeconds(event.end());
+                    ae.setLabel(event.label());
+                    ae.setConfidence(event.confidence());
+                    if (event.metadata() != null) {
+                        try {
+                            ae.setMetadataJson(mapper.writeValueAsString(event.metadata()));
+                        } catch (Exception serErr) {
+                            warn("[VideoService] Failed to serialize audio event metadata: " + serErr.getMessage());
+                        }
+                    }
+                    audioEvents.add(ae);
+                }
+            }
+            if (audioEvents.isEmpty()) {
+                executionManager.updateAnalysisStep(jobId, "audio_events", "Audio event analysis",
+                    "completed", 100, "No audio events detected");
+                return persisted;
+            }
+            transaction.begin();
+            VideoJob job = jobRepo.findById(jobId);
+            for (AnalysisEvent ae : audioEvents) {
+                ae.setJob(job);
+                analysisEventRepo.persist(ae);
+            }
+            transaction.commit();
+            persisted.addAll(audioEvents);
+            executionManager.updateAnalysisStep(jobId, "audio_events", "Audio event analysis",
+                "completed", 100, audioEvents.size() + " audio event" + (audioEvents.size() == 1 ? "" : "s") + " detected");
+            info("[VideoService] continueProcessingImpl: saved " + audioEvents.size() + " audio events for job " + jobId);
+        } catch (Exception e) {
+            try { transaction.rollback(); } catch (Exception rollbackErr) {
+                error("[VideoService] runAudioEventAnalysis: rollback failed: " + rollbackErr.getMessage(), rollbackErr);
+            }
+            executionManager.updateAnalysisStep(jobId, "audio_events", "Audio event analysis",
+                "failed", 0, "Audio event analysis failed");
+            error("[VideoService] continueProcessingImpl: audio event analysis failed, continuing without audio signals - "
+                + e.getMessage(), e);
+        }
+        return persisted;
+    }
+
+    private List<TranscriptionProvider.WordTimestamp> buildWordsFromChunks(UUID jobId) {
+        try {
+            transaction.begin();
+            List<TranscriptionChunk> chunks = chunkRepo.findByJobIdOrderByChunkIndex(jobId);
+            transaction.commit();
+            List<TranscriptionProvider.WordTimestamp> words = new ArrayList<>();
+            for (TranscriptionChunk chunk : chunks) {
+                String text = chunk.getText();
+                if (text == null || text.isBlank()) continue;
+                String[] parts = text.trim().split("\\s+");
+                double duration = chunk.getEndTime() - chunk.getStartTime();
+                double per = parts.length > 0 ? duration / parts.length : 0;
+                for (int i = 0; i < parts.length; i++) {
+                    words.add(new TranscriptionProvider.WordTimestamp(
+                        parts[i], chunk.getStartTime() + i * per, chunk.getStartTime() + (i + 1) * per));
+                }
+            }
+            return words;
+        } catch (Exception e) {
+            try { transaction.rollback(); } catch (Exception rollbackErr) {
+                error("[VideoService] buildWordsFromChunks: rollback failed: " + rollbackErr.getMessage(), rollbackErr);
+            }
+            error("[VideoService] buildWordsFromChunks: failed: " + e.getMessage(), e);
+            return List.of();
+        }
+    }
+
+    private List<TranscriptionProvider.WordTimestamp> approximateWords(String text, double duration) {
+        if (text == null || text.isBlank()) return List.of();
+        String[] parts = text.trim().split("\\s+");
+        double total = duration > 0 ? duration : parts.length * 0.4;
+        double per = parts.length > 0 ? total / parts.length : 0;
+        List<TranscriptionProvider.WordTimestamp> words = new ArrayList<>();
+        for (int i = 0; i < parts.length; i++) {
+            words.add(new TranscriptionProvider.WordTimestamp(parts[i], i * per, (i + 1) * per));
+        }
+        return words;
     }
 
     private List<SceneBoundary> loadSceneBoundaries(UUID jobId) {
@@ -589,8 +915,10 @@ public class VideoService {
             transaction.commit();
             return scenes;
         } catch (Exception e) {
-            try { transaction.rollback(); } catch (Exception ignored) {}
-            info("[VideoService] loadSceneBoundaries: failed to load scene boundaries - " + e.getMessage());
+            try { transaction.rollback(); } catch (Exception rollbackErr) {
+                error("[VideoService] loadSceneBoundaries: rollback failed: " + rollbackErr.getMessage(), rollbackErr);
+            }
+            error("[VideoService] loadSceneBoundaries: failed to load scene boundaries - " + e.getMessage(), e);
             return List.of();
         }
     }
@@ -636,22 +964,21 @@ public class VideoService {
 
     private TranscriptionProvider.TranscriptionResult runStreamingTranscription(UUID jobId, Path audioPath, int startChunk) {
         TranscriptionProvider provider = transcriptionFactory.getProvider();
-        if (!(provider instanceof com.openvideoclipper.service.transcription.ParakeetTranscriptionProvider parakeetProvider)) {
-            return provider.transcribe(audioPath, pct -> executionManager.updateProgress(jobId, pct));
-        }
-
-        return parakeetProvider.transcribe(audioPath,
-            pct -> executionManager.updateProgress(jobId, pct),
-            chunk -> chunkBatchService.addChunk(
-                jobId,
-                chunk.getChunkIndex(),
-                chunk.getText(),
-                chunk.getStartTime(),
-                chunk.getEndTime()
-            ),
-            startChunk,
-            jobId
+        Consumer<Integer> progress = pct -> executionManager.updateProgress(jobId, pct);
+        Consumer<TranscriptionChunk> chunkConsumer = chunk -> chunkBatchService.addChunk(
+            jobId,
+            chunk.getChunkIndex(),
+            chunk.getText(),
+            chunk.getStartTime(),
+            chunk.getEndTime()
         );
+        if (provider instanceof ParakeetTranscriptionProvider parakeetProvider) {
+            return parakeetProvider.transcribe(audioPath, progress, chunkConsumer, startChunk, jobId);
+        }
+        if (provider instanceof FasterWhisperTranscriptionProvider whisperProvider) {
+            return whisperProvider.transcribe(audioPath, progress, chunkConsumer, startChunk, jobId);
+        }
+        return provider.transcribe(audioPath, progress);
     }
 
     public void relocateJobVideo(UUID jobId, String newFilePath) {
@@ -679,6 +1006,7 @@ public class VideoService {
             if (job.getClips() != null) job.getClips().clear();
             if (job.getTranscriptionChunks() != null) job.getTranscriptionChunks().clear();
             sceneRepo.deleteByJobId(jobId);
+            analysisEventRepo.deleteByJobId(jobId);
             job.setStatus(JobStatus.UPLOADED);
             jobRepo.persist(job);
             transaction.commit();
@@ -700,8 +1028,9 @@ public class VideoService {
         job.setTranscriptionText(text);
         job.setWordTimestampsJson(null);
         if (job.getSuggestions() != null && !job.getSuggestions().isEmpty()) {
+            int oldCount = job.getSuggestions().size();
             job.getSuggestions().clear();
-            info("[VideoService] updateTranscription: cleared " + job.getSuggestions().size() + " old suggestions");
+            info("[VideoService] updateTranscription: cleared " + oldCount + " old suggestions");
         }
         job.setStatus(JobStatus.ANALYZING);
         jobRepo.persist(job);

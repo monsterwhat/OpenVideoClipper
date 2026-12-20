@@ -18,15 +18,19 @@
         </div>
     </div>
     <div class="level-right">
-        <form method="POST" action="/job/{job.id}/suggestions/select-all" style="display: inline;">
-            <button class="button is-info">Select All</button>
-        </form>
-        <form method="POST" action="/job/{job.id}/clip" style="display: inline;">
-            <button class="button is-primary" id="generate-btn"
-                    {#if selectedCount == 0}disabled{/if}>
-                Generate Clips ({selectedCount})
-            </button>
-        </form>
+        <div class="buttons">
+            <a class="button is-light" href="/job/{job.id}/timeline">Timeline</a>
+            <a class="button is-light" href="/job/{job.id}/moments">Moment Explorer</a>
+            <form method="POST" action="/job/{job.id}/suggestions/select-all" style="display: inline;">
+                <button class="button is-info">Select All</button>
+            </form>
+            <form method="POST" action="/job/{job.id}/clip" style="display: inline;">
+                <button class="button is-primary" id="generate-btn"
+                        {#if selectedCount == 0}disabled{/if}>
+                    Generate Clips ({selectedCount})
+                </button>
+            </form>
+        </div>
     </div>
 </div>
 
@@ -198,7 +202,7 @@
                 <div class="control">
                     <button class="button is-warning is-small" id="reanalyze-btn"
                             hx-post="/job/{job.id}/re-analyze"
-                            hx-vals='javascript:{"prompt": document.getElementById("reanalyze-prompt").value}'
+                            hx-vals='js:\{prompt: document.getElementById("reanalyze-prompt").value}'
                             hx-trigger="click"
                             hx-swap="none"
                             hx-disabled-elt="#reanalyze-btn">
@@ -245,7 +249,8 @@ document.body.addEventListener('htmx:afterRequest', function(ev) {
                         }
                         pollTimer = setTimeout(poll, 3000);
                     })
-                    .catch(function() {
+                    .catch(function(err) {
+                        console.warn('[reanalyze] progress poll failed:', err);
                         pollTimer = setTimeout(poll, 3000);
                     });
             }, 3000);
@@ -464,7 +469,7 @@ document.body.addEventListener('htmx:afterRequest', function(ev) {
                         }
                     }
                 })
-                .catch(function() {});
+                .catch(function(err) { console.warn('[suggestions] count refresh failed:', err); });
         }
     });
 
@@ -487,7 +492,9 @@ document.body.addEventListener('htmx:afterRequest', function(ev) {
                     evtSource.close();
                     window.location.reload();
                 }
-            } catch (err) {}
+            } catch (err) {
+                console.warn('[suggestions] state parse error:', err);
+            }
         });
         evtSource.addEventListener('done', function() {
             evtSource.close();

@@ -7,21 +7,16 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.openvideoclipper.config.OvcConfig;
 import com.openvideoclipper.processing.JobExecutionManager;
+import com.openvideoclipper.service.LlmClient;
 import com.openvideoclipper.service.VideoClippingService;
 import com.openvideoclipper.service.VideoClippingService.FrameSample;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -42,13 +37,11 @@ public class VisionAnalysisProvider implements AnalysisProvider {
     private final OvcConfig config;
     private final JobExecutionManager executionManager;
     private final VideoClippingService clippingService;
+    private final LlmClient llmClient;
 
     private final ThreadLocal<UUID> currentJobId = new ThreadLocal<>();
 
     private final ObjectMapper mapper = new ObjectMapper();
-    private final HttpClient http = HttpClient.newBuilder()
-        .connectTimeout(Duration.ofSeconds(30))
-        .build();
 
     /** JSON Schema for moment extraction: object with a moments array. */
     private static final Map<String, Object> MOMENT_SCHEMA = Map.of(
@@ -95,10 +88,11 @@ public class VisionAnalysisProvider implements AnalysisProvider {
 
     @Inject
     public VisionAnalysisProvider(OvcConfig config, JobExecutionManager executionManager,
-                                  VideoClippingService clippingService) {
+                                  VideoClippingService clippingService, LlmClient llmClient) {
         this.config = config;
         this.executionManager = executionManager;
         this.clippingService = clippingService;
+        this.llmClient = llmClient;
     }
 
     /** Set job context for progress reporting during analysis. */
@@ -131,28 +125,16 @@ public class VisionAnalysisProvider implements AnalysisProvider {
             return false;
         }
         try {
-            HttpRequest req = HttpRequest.newBuilder()
-                .uri(URI.create(config.getOllamaUrl() + "/api/tags"))
-                .timeout(Duration.ofSeconds(10))
-                .GET()
-                .build();
-            HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString());
-            if (resp.statusCode() != 200) {
-                return false;
-            }
-            JsonNode root = mapper.readTree(resp.body());
-            JsonNode models = root.get("models");
-            String prefix = config.getVisionModel();
-            if (models != null && models.isArray() && prefix != null) {
-                for (JsonNode m : models) {
-                    JsonNode name = m.get("name");
-                    if (name != null && name.isTextual() && name.asText().startsWith(prefix)) {
-                        return true;
-                    }
+            String model = llmClient.modelForRole(LlmClient.ModelRole.VISION);
+            List<String> models = llmClient.listModelsForActiveProvider();
+            for (String m : models) {
+                if (m.equals(model) || m.startsWith(model)) {
+                    return true;
                 }
             }
             return false;
         } catch (Exception e) {
+            info("[VisionAnalysisProvider] Vision model not available: " + e.getMessage());
             return false;
         }
     }
@@ -181,7 +163,7 @@ public class VisionAnalysisProvider implements AnalysisProvider {
 
             List<FrameSample> frames = clippingService.extractFrames(jobId, videoPath, destDir,
                 config.getVisionFrameInterval(), config.getVisionMaxFrames(),
-                progress -> reportPhase("vision_frames", progress));
+                progress -> reportPhase("vision_frames", progress, "Extracting frames from video"));
 
             if (frames.isEmpty()) {
                 info("[VisionAnalysisProvider] No frames extracted for " + videoPath);
@@ -192,17 +174,21 @@ public class VisionAnalysisProvider implements AnalysisProvider {
             List<AnalysisEvent> events = new ArrayList<>();
             int batchSize = config.getVisionBatchSize();
             int frameCount = frames.size();
+            int totalBatches = (frameCount + batchSize - 1) / batchSize;
             for (int i = 0; i < frameCount; i += batchSize) {
                 int batchNum = i / batchSize + 1;
                 int end = Math.min(frameCount, i + batchSize);
                 List<FrameSample> batch = frames.subList(i, end);
-                reportPhase("vision_batch_" + batchNum, (int) ((double) i / frameCount * 100));
+                reportPhase("vision_batch_" + batchNum, (int) ((double) i / frameCount * 100),
+                    "Analyzing frame batch " + batchNum + " of " + totalBatches);
                 try {
                     events.addAll(analyzeBatch(batch));
                 } catch (Exception e) {
                     error("[VisionAnalysisProvider] Batch " + batchNum + " failed, skipping: " + e.getMessage(), e);
                 }
             }
+            reportPhase("vision_batch_" + totalBatches, 99,
+                "Analyzed " + frameCount + " frames in " + totalBatches + " batch" + (totalBatches == 1 ? "" : "es"));
 
             return new AnalysisResult("vision", postProcess(events));
         } catch (AnalysisException e) {
@@ -283,7 +269,7 @@ public class VisionAnalysisProvider implements AnalysisProvider {
         }
 
         try {
-            reportPhase("vision_refine", 10);
+            reportPhase("vision_refine", 10, "Refining visual moment candidates");
             List<AnalysisEvent> refined = refineWithOllama(candidates, totalDurationSeconds);
             if (refined != null && !refined.isEmpty()) {
                 return refined;
@@ -468,47 +454,27 @@ public class VisionAnalysisProvider implements AnalysisProvider {
     }
 
     private void reportPhase(String phase, int progress) {
+        reportPhase(phase, progress, "");
+    }
+
+    private void reportPhase(String phase, int progress, String detail) {
         UUID id = jobId();
         if (id != null) {
+            int clamped = Math.min(100, Math.max(0, progress));
             executionManager.setPhase(id, phase);
-            executionManager.updateProgress(id, Math.min(100, Math.max(0, progress)));
+            executionManager.updateProgress(id, clamped);
+            executionManager.updateAnalysisStep(id, "vision", "Vision analysis",
+                "running", clamped, detail);
         }
     }
 
     /**
-     * Call Ollama {@code /api/generate} with the vision model, JSON schema and
-     * optional base64 frame images. Returns the model's {@code response} text.
+     * Calls the configured LLM provider (Ollama native or Bionic
+     * OpenAI-compatible) with the vision model, JSON schema and optional
+     * base64 frame images.
      */
-    private String callVision(String prompt, Map<String, Object> schema, List<String> images) throws Exception {
-        Map<String, Object> body = new HashMap<>();
-        body.put("model", config.getVisionModel());
-        body.put("prompt", prompt);
-        body.put("stream", false);
-        body.put("format", schema);
-        Map<String, Object> options = new HashMap<>();
-        options.put("num_ctx", 8192);
-        options.put("temperature", 0.2);
-        body.put("options", options);
-        if (images != null && !images.isEmpty()) {
-            body.put("images", images);
-        }
-
-        String json = mapper.writeValueAsString(body);
-        HttpRequest req = HttpRequest.newBuilder()
-            .uri(URI.create(config.getOllamaUrl() + "/api/generate"))
-            .header("Content-Type", "application/json")
-            .timeout(Duration.ofMinutes(config.getAnalysisTimeoutMinutes()))
-            .POST(HttpRequest.BodyPublishers.ofString(json))
-            .build();
-
-        HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString());
-        if (resp.statusCode() != 200) {
-            throw new RuntimeException("Ollama returned " + resp.statusCode() + ": " + resp.body());
-        }
-
-        JsonNode root = mapper.readTree(resp.body());
-        JsonNode respNode = root.get("response");
-        return respNode != null && respNode.isTextual() ? respNode.asText() : "";
+    private String callVision(String prompt, Map<String, Object> schema, List<String> images) {
+        return llmClient.generate(prompt, schema, LlmClient.ModelRole.VISION, images);
     }
 
     /** Tolerant JSON extraction: strip markdown fences, take the first {…} (or […]). */

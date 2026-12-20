@@ -19,9 +19,16 @@ public class SettingsService {
     Instance<TranscriptionProvider> transcriptionProviders;
 
     @Inject
-    OllamaModelService ollamaModelService;
+    LlmModelService llmModelService;
 
     public void saveSettings(
+            String llmProvider,
+            String bionicUrl,
+            String bionicApiKey,
+            String bionicModel,
+            String bionicAnalysisModel,
+            String bionicRefinementModel,
+            String bionicVisionModel,
             String ollamaUrl,
             String ollamaModel,
             int ollamaNumGpu,
@@ -47,8 +54,34 @@ public class SettingsService {
             int visionMaxFrames,
             int visionBatchSize,
             boolean visionRefineEnabled,
-            double visionRefineThreshold
+            double visionRefineThreshold,
+            boolean audioEventsEnabled,
+            String audioEventsModel,
+            double audioEventsThreshold,
+            double audioEventsMinDuration,
+            double audioEventsMergeGap
     ) {
+        if (llmProvider != null && !llmProvider.isBlank()) {
+            config.setLlmProvider(llmProvider.trim());
+        }
+        if (bionicUrl != null && !bionicUrl.isBlank()) {
+            config.setBionicUrl(bionicUrl.trim());
+        }
+        if (bionicApiKey != null) {
+            config.setBionicApiKey(bionicApiKey.trim());
+        }
+        if (bionicModel != null) {
+            config.setBionicModel(bionicModel.trim());
+        }
+        if (bionicAnalysisModel != null) {
+            config.setBionicAnalysisModel(bionicAnalysisModel.trim());
+        }
+        if (bionicRefinementModel != null) {
+            config.setBionicRefinementModel(bionicRefinementModel.trim());
+        }
+        if (bionicVisionModel != null) {
+            config.setBionicVisionModel(bionicVisionModel.trim());
+        }
         if (ollamaUrl != null && !ollamaUrl.isBlank()) {
             config.setOllamaUrl(ollamaUrl.trim());
         }
@@ -99,6 +132,13 @@ public class SettingsService {
         config.setVisionBatchSize(visionBatchSize);
         config.setVisionRefineEnabled(visionRefineEnabled);
         config.setVisionRefineThreshold(visionRefineThreshold);
+        config.setAudioEventsEnabled(audioEventsEnabled);
+        if (audioEventsModel != null && !audioEventsModel.isBlank()) {
+            config.setAudioEventsModel(audioEventsModel.trim());
+        }
+        config.setAudioEventsThreshold(audioEventsThreshold);
+        config.setAudioEventsMinDuration(audioEventsMinDuration);
+        config.setAudioEventsMergeGap(audioEventsMergeGap);
         config.save();
     }
 
@@ -110,7 +150,15 @@ public class SettingsService {
         return list;
     }
 
+    public List<String> fetchModels() {
+        return llmModelService.fetchModels();
+    }
+
     public List<String> fetchOllamaModels() {
-        return ollamaModelService.fetchModels(config.getOllamaUrl());
+        return llmModelService.fetchModels("ollama", config.getOllamaUrl(), null);
+    }
+
+    public List<String> fetchBionicModels() {
+        return llmModelService.fetchModels("bionic", config.getBionicUrl(), config.getBionicApiKey());
     }
 }

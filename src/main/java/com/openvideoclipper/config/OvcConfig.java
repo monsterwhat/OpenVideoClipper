@@ -22,11 +22,39 @@ public class OvcConfig {
     @ConfigProperty(name = "ovc.storage.path", defaultValue = "DEFAULT")
     String storagePathStr;
 
+    @ConfigProperty(name = "ovc.llm.provider", defaultValue = "ollama")
+    String llmProvider;
+
     @ConfigProperty(name = "ovc.ollama.url", defaultValue = "http://localhost:11434")
     String ollamaUrl;
 
     @ConfigProperty(name = "ovc.ollama.model", defaultValue = "qwen2.5")
     String ollamaModel;
+
+    @ConfigProperty(name = "ovc.bionic.url", defaultValue = "http://localhost:1234/v1")
+    String bionicUrl;
+
+    // Optional. Leave unset in application.properties (empty values break SmallRye startup).
+    @ConfigProperty(name = "ovc.bionic.api-key")
+    Optional<String> bionicApiKeyOpt;
+
+    String bionicApiKey = "";
+
+    @ConfigProperty(name = "ovc.bionic.model")
+    Optional<String> bionicModelOpt;
+
+    String bionicModel = "";
+
+    @ConfigProperty(name = "ovc.bionic.analysis-model", defaultValue = BionicModelSuggestions.DEFAULT_ANALYSIS_MODEL)
+    String bionicAnalysisModel;
+
+    @ConfigProperty(name = "ovc.bionic.refinement-model")
+    Optional<String> bionicRefinementModelOpt;
+
+    String bionicRefinementModel = "";
+
+    @ConfigProperty(name = "ovc.bionic.vision-model", defaultValue = BionicModelSuggestions.DEFAULT_VISION_MODEL)
+    String bionicVisionModel;
 
     @ConfigProperty(name = "ovc.ollama.num-gpu", defaultValue = "-1")
     int ollamaNumGpu;
@@ -103,6 +131,21 @@ public class OvcConfig {
     @ConfigProperty(name = "ovc.vision.refine-threshold", defaultValue = "0.6")
     double visionRefineThreshold;
 
+    @ConfigProperty(name = "ovc.audio-events.enabled", defaultValue = "false")
+    boolean audioEventsEnabled;
+
+    @ConfigProperty(name = "ovc.audio-events.model", defaultValue = "MIT/ast-finetuned-audioset-10-10-0.4593")
+    String audioEventsModel;
+
+    @ConfigProperty(name = "ovc.audio-events.threshold", defaultValue = "0.35")
+    double audioEventsThreshold;
+
+    @ConfigProperty(name = "ovc.audio-events.min-duration", defaultValue = "1.0")
+    double audioEventsMinDuration;
+
+    @ConfigProperty(name = "ovc.audio-events.merge-gap", defaultValue = "0.5")
+    double audioEventsMergeGap;
+
     private Path storagePath;
     private boolean configured;
     private Path configFilePath;
@@ -111,6 +154,10 @@ public class OvcConfig {
     void init() {
         this.ollamaKeepAlive = ollamaKeepAliveOpt.orElse("");
         this.transcriptionCachePath = transcriptionCachePathOpt.orElse("");
+        this.bionicApiKey = bionicApiKeyOpt.orElse("");
+        this.bionicModel = bionicModelOpt.orElse("");
+        this.bionicRefinementModel = bionicRefinementModelOpt.orElse("");
+        this.llmProvider = normalizeLlmProvider(this.llmProvider);
         String userHome = System.getProperty("user.home", ".");
         Path configDir = Paths.get(userHome, ".ovc");
         configFilePath = configDir.resolve("config.properties");
@@ -144,8 +191,23 @@ public class OvcConfig {
             } else {
                 this.storagePath = Paths.get(storagePathStr).toAbsolutePath().normalize();
             }
+            this.llmProvider = normalizeLlmProvider(props.getProperty("llm.provider", llmProvider));
             this.ollamaUrl = props.getProperty("ollama.url", ollamaUrl);
             this.ollamaModel = props.getProperty("ollama.model", ollamaModel);
+            this.bionicUrl = props.getProperty("bionic.url", bionicUrl);
+            this.bionicApiKey = props.getProperty("bionic.api-key", bionicApiKey);
+            this.bionicModel = props.getProperty("bionic.model", bionicModel);
+            boolean hasExplicitBionicAnalysis = props.containsKey("bionic.analysis-model");
+            boolean hasExplicitBionicVision = props.containsKey("bionic.vision-model");
+            this.bionicAnalysisModel = props.getProperty("bionic.analysis-model", bionicAnalysisModel);
+            this.bionicRefinementModel = props.getProperty("bionic.refinement-model", bionicRefinementModel);
+            this.bionicVisionModel = props.getProperty("bionic.vision-model", bionicVisionModel);
+            if (!hasExplicitBionicAnalysis && bionicModel != null && !bionicModel.isBlank()) {
+                this.bionicAnalysisModel = bionicModel;
+            }
+            if (!hasExplicitBionicVision && bionicModel != null && !bionicModel.isBlank()) {
+                this.bionicVisionModel = bionicModel;
+            }
             this.ollamaNumGpu = Integer.parseInt(props.getProperty("ollama.num-gpu", String.valueOf(ollamaNumGpu)));
             this.ollamaNumCtx = Integer.parseInt(props.getProperty("ollama.num-ctx", String.valueOf(ollamaNumCtx)));
             this.ollamaKeepAlive = props.getProperty("ollama.keep-alive", ollamaKeepAlive);
@@ -170,6 +232,11 @@ public class OvcConfig {
             this.visionBatchSize = Integer.parseInt(props.getProperty("vision.batch-size", String.valueOf(visionBatchSize)));
             this.visionRefineEnabled = Boolean.parseBoolean(props.getProperty("vision.refine-enabled", String.valueOf(visionRefineEnabled)));
             this.visionRefineThreshold = Double.parseDouble(props.getProperty("vision.refine-threshold", String.valueOf(visionRefineThreshold)));
+            this.audioEventsEnabled = Boolean.parseBoolean(props.getProperty("audio-events.enabled", String.valueOf(audioEventsEnabled)));
+            this.audioEventsModel = props.getProperty("audio-events.model", audioEventsModel);
+            this.audioEventsThreshold = Double.parseDouble(props.getProperty("audio-events.threshold", String.valueOf(audioEventsThreshold)));
+            this.audioEventsMinDuration = Double.parseDouble(props.getProperty("audio-events.min-duration", String.valueOf(audioEventsMinDuration)));
+            this.audioEventsMergeGap = Double.parseDouble(props.getProperty("audio-events.merge-gap", String.valueOf(audioEventsMergeGap)));
             this.configured = Boolean.parseBoolean(props.getProperty("configured", "false"));
 
             try {
@@ -187,8 +254,15 @@ public class OvcConfig {
             Files.createDirectories(configFilePath.getParent());
             Properties props = new Properties();
             props.setProperty("storage.path", storagePath.toString());
+            props.setProperty("llm.provider", normalizeLlmProvider(llmProvider));
             props.setProperty("ollama.url", ollamaUrl);
             props.setProperty("ollama.model", ollamaModel);
+            props.setProperty("bionic.url", bionicUrl);
+            props.setProperty("bionic.api-key", bionicApiKey == null ? "" : bionicApiKey);
+            props.setProperty("bionic.model", bionicModel == null ? "" : bionicModel);
+            props.setProperty("bionic.analysis-model", bionicAnalysisModel == null ? "" : bionicAnalysisModel);
+            props.setProperty("bionic.refinement-model", bionicRefinementModel == null ? "" : bionicRefinementModel);
+            props.setProperty("bionic.vision-model", bionicVisionModel == null ? "" : bionicVisionModel);
             props.setProperty("ollama.num-gpu", String.valueOf(ollamaNumGpu));
             props.setProperty("ollama.num-ctx", String.valueOf(ollamaNumCtx));
             props.setProperty("ollama.keep-alive", ollamaKeepAlive == null ? "" : ollamaKeepAlive);
@@ -217,6 +291,11 @@ public class OvcConfig {
             props.setProperty("vision.batch-size", String.valueOf(visionBatchSize));
             props.setProperty("vision.refine-enabled", String.valueOf(visionRefineEnabled));
             props.setProperty("vision.refine-threshold", String.valueOf(visionRefineThreshold));
+            props.setProperty("audio-events.enabled", String.valueOf(audioEventsEnabled));
+            props.setProperty("audio-events.model", audioEventsModel == null ? "" : audioEventsModel);
+            props.setProperty("audio-events.threshold", String.valueOf(audioEventsThreshold));
+            props.setProperty("audio-events.min-duration", String.valueOf(audioEventsMinDuration));
+            props.setProperty("audio-events.merge-gap", String.valueOf(audioEventsMergeGap));
             props.setProperty("configured", String.valueOf(configured));
             try (var out = Files.newOutputStream(configFilePath)) {
                 props.store(out, "OVC Configuration");
@@ -229,11 +308,41 @@ public class OvcConfig {
     public Path getStoragePath() { return storagePath; }
     public void setStoragePath(Path storagePath) { this.storagePath = storagePath; }
 
+    public static String normalizeLlmProvider(String provider) {
+        if (provider != null && "bionic".equalsIgnoreCase(provider.trim())) {
+            return "bionic";
+        }
+        return "ollama";
+    }
+
+    public String getLlmProvider() { return normalizeLlmProvider(llmProvider); }
+    public void setLlmProvider(String llmProvider) { this.llmProvider = normalizeLlmProvider(llmProvider); }
+
+    public boolean isBionicProvider() { return "bionic".equals(getLlmProvider()); }
+
     public String getOllamaUrl() { return ollamaUrl; }
     public void setOllamaUrl(String ollamaUrl) { this.ollamaUrl = ollamaUrl; }
 
     public String getOllamaModel() { return ollamaModel; }
     public void setOllamaModel(String ollamaModel) { this.ollamaModel = ollamaModel; }
+
+    public String getBionicUrl() { return bionicUrl; }
+    public void setBionicUrl(String bionicUrl) { this.bionicUrl = bionicUrl; }
+
+    public String getBionicApiKey() { return bionicApiKey; }
+    public void setBionicApiKey(String bionicApiKey) { this.bionicApiKey = bionicApiKey; }
+
+    public String getBionicModel() { return bionicModel; }
+    public void setBionicModel(String bionicModel) { this.bionicModel = bionicModel; }
+
+    public String getBionicAnalysisModel() { return bionicAnalysisModel; }
+    public void setBionicAnalysisModel(String bionicAnalysisModel) { this.bionicAnalysisModel = bionicAnalysisModel; }
+
+    public String getBionicRefinementModel() { return bionicRefinementModel; }
+    public void setBionicRefinementModel(String bionicRefinementModel) { this.bionicRefinementModel = bionicRefinementModel; }
+
+    public String getBionicVisionModel() { return bionicVisionModel; }
+    public void setBionicVisionModel(String bionicVisionModel) { this.bionicVisionModel = bionicVisionModel; }
 
     public int getOllamaNumGpu() { return ollamaNumGpu; }
     public void setOllamaNumGpu(int ollamaNumGpu) { this.ollamaNumGpu = ollamaNumGpu; }
@@ -306,6 +415,21 @@ public class OvcConfig {
 
     public double getVisionRefineThreshold() { return visionRefineThreshold; }
     public void setVisionRefineThreshold(double visionRefineThreshold) { this.visionRefineThreshold = visionRefineThreshold; }
+
+    public boolean isAudioEventsEnabled() { return audioEventsEnabled; }
+    public void setAudioEventsEnabled(boolean audioEventsEnabled) { this.audioEventsEnabled = audioEventsEnabled; }
+
+    public String getAudioEventsModel() { return audioEventsModel; }
+    public void setAudioEventsModel(String audioEventsModel) { this.audioEventsModel = audioEventsModel; }
+
+    public double getAudioEventsThreshold() { return audioEventsThreshold; }
+    public void setAudioEventsThreshold(double audioEventsThreshold) { this.audioEventsThreshold = audioEventsThreshold; }
+
+    public double getAudioEventsMinDuration() { return audioEventsMinDuration; }
+    public void setAudioEventsMinDuration(double audioEventsMinDuration) { this.audioEventsMinDuration = audioEventsMinDuration; }
+
+    public double getAudioEventsMergeGap() { return audioEventsMergeGap; }
+    public void setAudioEventsMergeGap(double audioEventsMergeGap) { this.audioEventsMergeGap = audioEventsMergeGap; }
 
     public boolean isConfigured() { return configured; }
     public void setConfigured(boolean configured) { this.configured = configured; }

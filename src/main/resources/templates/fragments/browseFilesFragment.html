@@ -89,7 +89,7 @@
         var item = e.target.closest('.file-list-item');
         if (!item) return;
         if (item.dataset.isDir === 'true') {
-            item.querySelector('[hx-get]')?.click();
+            item.click();
         } else {
             selectFile(item);
         }
@@ -116,10 +116,7 @@
         } else if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
             if (current.dataset.isDir === 'true') {
-                var hxEl = current.querySelector('[hx-get]');
-                if (hxEl) {
-                    htmx.trigger(hxEl, 'click');
-                }
+                current.click();
             } else {
                 selectFile(current);
             }

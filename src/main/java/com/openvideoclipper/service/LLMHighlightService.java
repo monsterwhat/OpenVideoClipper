@@ -1,5 +1,7 @@
 package com.openvideoclipper.service;
 
+import static com.openvideoclipper.utils.LogUtil.error;
+import static com.openvideoclipper.utils.LogUtil.warn;
 import com.openvideoclipper.config.OvcConfig;
 import com.openvideoclipper.processing.LLMProvider;
 import com.openvideoclipper.processing.JobExecutionManager;
@@ -8,14 +10,8 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -29,6 +25,9 @@ public class LLMHighlightService implements LLMProvider {
 
     @Inject
     JobExecutionManager executionManager;
+
+    @Inject
+    LlmClient llmClient;
 
     private final ThreadLocal<UUID> currentJobId = new ThreadLocal<>();
 
@@ -47,9 +46,6 @@ public class LLMHighlightService implements LLMProvider {
     }
 
     private final ObjectMapper mapper = new ObjectMapper();
-    private final HttpClient http = HttpClient.newBuilder()
-        .connectTimeout(Duration.ofSeconds(30))
-        .build();
 
     /** JSON Schema for extraction: array of clips with sentence_start/sentence_end. */
     private static final Map<String, Object> EXTRACTION_SCHEMA = Map.of(
@@ -102,16 +98,24 @@ public class LLMHighlightService implements LLMProvider {
 
     @Override
     public List<LLMProvider.Suggestion> extractHighlights(TranscriptionProvider.TranscriptionResult transcription, String userPrompt, List<LLMProvider.Suggestion> existingClips) {
+        return extractHighlights(transcription, userPrompt, existingClips, List.of());
+    }
+
+    @Override
+    public List<LLMProvider.Suggestion> extractHighlights(TranscriptionProvider.TranscriptionResult transcription, String userPrompt,
+                                                          List<LLMProvider.Suggestion> existingClips,
+                                                          List<LLMProvider.AudioEventInfo> audioEvents) {
         String lockedClipsSummary = null;
         if (existingClips != null && !existingClips.isEmpty()) {
             lockedClipsSummary = buildCarryOver(existingClips);
         }
-        return extractHighlightsImpl(transcription, userPrompt, lockedClipsSummary);
+        return extractHighlightsImpl(transcription, userPrompt, lockedClipsSummary,
+            audioEvents != null ? audioEvents : List.of());
     }
 
     private List<LLMProvider.Suggestion> extractHighlightsImpl(
             TranscriptionProvider.TranscriptionResult transcription, String userPrompt,
-            String lockedClipsSummary) {
+            String lockedClipsSummary, List<LLMProvider.AudioEventInfo> audioEvents) {
         try {
             var words = transcription.words();
             if (words.isEmpty()) return List.of();
@@ -122,8 +126,8 @@ public class LLMHighlightService implements LLMProvider {
 
             if (words.size() <= segmentSize) {
                 reportPhase("analyzing", 50);
-                String prompt = buildPromptSegment(words, 0, words.size(), userPrompt, allChunks, lockedClipsSummary);
-                String response = callOllama(config.getAnalysisModel(), prompt, EXTRACTION_SCHEMA);
+                String prompt = buildPromptSegment(words, 0, words.size(), userPrompt, allChunks, lockedClipsSummary, audioEvents);
+                String response = llmClient.generate(prompt, EXTRACTION_SCHEMA, LlmClient.ModelRole.ANALYSIS);
                 return filterAndDeduplicate(parseSuggestions(response, allChunks), 0.4);
             }
 
@@ -153,7 +157,7 @@ public class LLMHighlightService implements LLMProvider {
                 }
 
                 var segmentClips = runSegmentChain(words, segmentSize, effectivePrompt,
-                    allChunks, totalSegments, retry, lockedClipsSummary);
+                    allChunks, totalSegments, retry, lockedClipsSummary, audioEvents);
 
                 for (var clip : segmentClips) {
                     if (!containsClip(allClips, clip)) {
@@ -172,14 +176,16 @@ public class LLMHighlightService implements LLMProvider {
                 pass++;
                 int before = allClips.size();
                 reportPhase("refining_pass_" + pass, Math.min(pass * 20, 100));
-                var result = refineSuggestions(allClips, userPrompt, transcription.durationSeconds(), pass, allChunks);
+                var result = refineSuggestions(allClips, userPrompt, transcription.durationSeconds(), pass, allChunks, audioEvents);
                 allClips = result.suggestions;
                 if (result.finished || converged(before, allClips)) break;
             }
             return allClips;
 
         } catch (Exception e) {
-            throw new RuntimeException("LLM highlight extraction failed", e);
+            error("[LLMHighlightService] Highlight extraction failed (" + llmClient.providerId() + "): "
+                + e.getMessage(), e);
+            throw new RuntimeException("LLM highlight extraction failed (" + llmClient.providerId() + ")", e);
         }
     }
 
@@ -188,7 +194,7 @@ public class LLMHighlightService implements LLMProvider {
             int segmentSize, String userPrompt,
             List<WordChunk> globalChunks,
             int totalSegments, int retryIndex,
-            String lockedClipsSummary) {
+            String lockedClipsSummary, List<LLMProvider.AudioEventInfo> audioEvents) {
 
         List<LLMProvider.Suggestion> allClips = new ArrayList<>();
         int overlap = config.getAnalysisOverlapWords();
@@ -204,9 +210,9 @@ public class LLMHighlightService implements LLMProvider {
             reportPhase(phasePrefix + "segment_" + segNum + "_of_" + totalSegments,
                     (int) ((double) segNum / totalSegments * 90 / (retryIndex + 1)));
 
-            String prompt = buildPromptSegment(words, segmentStart, segmentEnd, userPrompt, globalChunks, lockedClipsSummary);
+            String prompt = buildPromptSegment(words, segmentStart, segmentEnd, userPrompt, globalChunks, lockedClipsSummary, audioEvents);
             try {
-                String response = callOllama(config.getAnalysisModel(), prompt, EXTRACTION_SCHEMA);
+                String response = llmClient.generate(prompt, EXTRACTION_SCHEMA, LlmClient.ModelRole.ANALYSIS);
                 var clips = parseSegmentResponse(response, globalChunks);
 
                 for (var clip : clips) {
@@ -216,6 +222,8 @@ public class LLMHighlightService implements LLMProvider {
                 }
             } catch (Exception e) {
                 // If a segment fails, continue with the next one
+                error("[LLMHighlightService] Segment " + segNum + "/" + totalSegments
+                    + " failed, continuing: " + e.getMessage(), e);
                 continue;
             }
         }
@@ -226,16 +234,43 @@ public class LLMHighlightService implements LLMProvider {
     private void reportPhase(String phase, int progress) {
         UUID id = jobId();
         if (id != null) {
+            int clamped = Math.min(100, Math.max(0, progress));
             executionManager.setPhase(id, phase);
-            executionManager.updateProgress(id, Math.min(100, Math.max(0, progress)));
+            executionManager.updateProgress(id, clamped);
+            executionManager.updateAnalysisStep(id, "llm", "LLM highlight extraction",
+                "running", clamped, describePhase(phase));
         }
+    }
+
+    private String describePhase(String phase) {
+        if (phase == null) return "";
+        if (phase.startsWith("analyzing_retry")) {
+            // analyzing_retryN_segment_X_of_Y
+            String rest = phase.substring("analyzing_retry".length());
+            int underscore = rest.indexOf('_');
+            String retryNum = underscore > 0 ? rest.substring(0, underscore) : "?";
+            String seg = rest.substring(underscore + 1).replace("analyzing_segment_", "");
+            return "Retry " + retryNum + ": " + seg.replace("segment_", "segment ").replace("_of_", " of ");
+        }
+        if (phase.startsWith("analyzing_segment_")) {
+            String seg = phase.substring("analyzing_segment_".length()).replace("_of_", " of ");
+            return "Segment " + seg;
+        }
+        if (phase.startsWith("refining_pass_")) {
+            return "Refinement pass " + phase.substring("refining_pass_".length());
+        }
+        if ("analyzing".equals(phase)) {
+            return "Analyzing transcript with LLM";
+        }
+        return phase;
     }
 
     private String buildPromptSegment(List<TranscriptionProvider.WordTimestamp> allWords,
                                        int fromIndex, int toIndex,
                                        String userPrompt,
                                        List<WordChunk> globalChunks,
-                                       String lockedClipsSummary) {
+                                       String lockedClipsSummary,
+                                       List<LLMProvider.AudioEventInfo> audioEvents) {
         StringBuilder sb = new StringBuilder();
         sb.append("You are analyzing a video transcript. ")
           .append("The transcript was produced by ASR (speech-to-text) so some words may be misrecognized ")
@@ -257,6 +292,17 @@ public class LLMHighlightService implements LLMProvider {
         if (lockedClipsSummary != null && !lockedClipsSummary.isBlank()) {
             sb.append("These clips are already locked (do NOT re-suggest them):\n")
               .append(lockedClipsSummary).append("\n\n");
+        }
+
+        List<LLMProvider.AudioEventInfo> segmentAudioEvents = relevantAudioEvents(audioEvents, segStart, segEnd, 25);
+        if (!segmentAudioEvents.isEmpty()) {
+            sb.append("AUDIO EVENTS detected by audio analysis (signals of laughter, cheering, applause, music, etc. — use as hints for clip-worthy moments):\n");
+            for (LLMProvider.AudioEventInfo ev : segmentAudioEvents) {
+                sb.append("- ").append(formatTime(ev.start())).append("-").append(formatTime(ev.end()))
+                  .append(": ").append(ev.label())
+                  .append(" (confidence ").append(String.format(Locale.ROOT, "%.2f", ev.confidence())).append(")\n");
+            }
+            sb.append("\n");
         }
 
         sb.append("OUTPUT FORMAT:\n")
@@ -434,7 +480,8 @@ public class LLMHighlightService implements LLMProvider {
 
     private RefineResult refineSuggestions(List<LLMProvider.Suggestion> suggestions,
                                             String userPrompt, Double totalDuration,
-                                            int passNumber, List<WordChunk> allChunks) {
+                                            int passNumber, List<WordChunk> allChunks,
+                                            List<LLMProvider.AudioEventInfo> audioEvents) {
         if (suggestions == null || suggestions.size() <= 1)
             return new RefineResult(suggestions, true);
 
@@ -468,6 +515,18 @@ public class LLMHighlightService implements LLMProvider {
                     }
                 }
             }
+            List<LLMProvider.AudioEventInfo> clipAudioEvents = relevantAudioEvents(audioEvents, s.start(), s.end(), 8);
+            if (!clipAudioEvents.isEmpty()) {
+                sb.append("     Audio events: ");
+                for (int j = 0; j < clipAudioEvents.size(); j++) {
+                    var ev = clipAudioEvents.get(j);
+                    if (j > 0) sb.append("; ");
+                    sb.append(ev.label()).append(" @ ").append(formatTime(ev.start()))
+                      .append("-").append(formatTime(ev.end()))
+                      .append(" (").append(String.format(Locale.ROOT, "%.2f", ev.confidence())).append(")");
+                }
+                sb.append("\n");
+            }
         }
 
         sb.append("\nTASKS:\n");
@@ -494,9 +553,7 @@ public class LLMHighlightService implements LLMProvider {
         sb.append("Otherwise set finished: false so another pass can improve it.\n");
 
         try {
-            String refModel = config.getRefinementModel();
-            if (refModel == null || refModel.isBlank()) refModel = config.getAnalysisModel();
-            String response = callOllama(refModel, sb.toString(), REFINEMENT_SCHEMA);
+            String response = llmClient.generate(sb.toString(), REFINEMENT_SCHEMA, LlmClient.ModelRole.REFINEMENT);
             String json = extractJsonObject(response);
             if (json == null) return new RefineResult(suggestions, false);
 
@@ -513,6 +570,7 @@ public class LLMHighlightService implements LLMProvider {
             }
             return new RefineResult(suggestions, false);
         } catch (Exception e) {
+            warn("[LLMHighlightService] Refinement pass " + passNumber + " failed, keeping previous suggestions: " + e.getMessage());
             return new RefineResult(suggestions, false);
         }
     }
@@ -538,57 +596,25 @@ public class LLMHighlightService implements LLMProvider {
         return result;
     }
 
+    private List<LLMProvider.AudioEventInfo> relevantAudioEvents(List<LLMProvider.AudioEventInfo> audioEvents,
+                                                                  double start, double end, int max) {
+        if (audioEvents == null || audioEvents.isEmpty()) return List.of();
+        List<LLMProvider.AudioEventInfo> result = new ArrayList<>();
+        for (LLMProvider.AudioEventInfo ev : audioEvents) {
+            if (ev.end() < start || ev.start() > end) continue;
+            result.add(ev);
+        }
+        result.sort(Comparator.comparingDouble(LLMProvider.AudioEventInfo::start));
+        if (result.size() > max) {
+            return new ArrayList<>(result.subList(0, max));
+        }
+        return result;
+    }
+
     private boolean converged(int sizeBefore, List<LLMProvider.Suggestion> current) {
         int after = current.size();
         if (after == sizeBefore || after <= 1) return true;
         return after > sizeBefore * 0.8;
-    }
-
-    private String callOllama(String prompt) throws Exception {
-        return callOllama(config.getAnalysisModel(), prompt, null);
-    }
-
-    private String callOllama(String model, String prompt) throws Exception {
-        return callOllama(model, prompt, null);
-    }
-
-    private String callOllama(String model, String prompt, Object format) throws Exception {
-        Map<String, Object> body = new HashMap<>();
-        body.put("model", model);
-        body.put("prompt", prompt);
-        body.put("stream", false);
-        Map<String, Object> options = new HashMap<>();
-        options.put("temperature", config.getAnalysisTemperature());
-        if (config.getOllamaNumGpu() >= 0) {
-            options.put("num_gpu", config.getOllamaNumGpu());
-        }
-        if (config.getOllamaNumCtx() > 0) {
-            options.put("num_ctx", config.getOllamaNumCtx());
-        }
-        body.put("options", options);
-        String keepAlive = config.getOllamaKeepAlive();
-        if (keepAlive != null && !keepAlive.isBlank()) {
-            body.put("keep_alive", keepAlive);
-        }
-        if (format != null) {
-            body.put("format", format);
-        }
-
-        String json = mapper.writeValueAsString(body);
-        HttpRequest req = HttpRequest.newBuilder()
-            .uri(URI.create(config.getOllamaUrl() + "/api/generate"))
-            .header("Content-Type", "application/json")
-            .timeout(Duration.ofMinutes(config.getAnalysisTimeoutMinutes()))
-            .POST(HttpRequest.BodyPublishers.ofString(json))
-            .build();
-
-        HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString());
-        if (resp.statusCode() != 200) {
-            throw new RuntimeException("Ollama returned " + resp.statusCode() + ": " + resp.body());
-        }
-
-        Map<String, Object> result = mapper.readValue(resp.body(), new TypeReference<>() {});
-        return (String) result.getOrDefault("response", "");
     }
 
     private List<LLMProvider.Suggestion> parseSuggestions(String responseText) {

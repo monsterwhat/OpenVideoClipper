@@ -38,6 +38,51 @@ public class DatabaseInitializer {
         // was generated before TRANSCRIPTION_REVIEW was added to the JobStatus enum
         migrateVideoJobsCheckConstraint();
         createSceneBoundariesTable();
+        ensureAnalysisSchema();
+    }
+
+    /**
+     * Ensures the analysis_events table and the scoring columns on
+     * clip_suggestions exist for databases created before those features.
+     */
+    private void ensureAnalysisSchema() {
+        try (Connection conn = dataSource.getConnection();
+             Statement stmt = conn.createStatement()) {
+            stmt.execute("CREATE TABLE IF NOT EXISTS analysis_events (" +
+                "id blob NOT NULL, " +
+                "job_id blob NOT NULL, " +
+                "type varchar(64) NOT NULL, " +
+                "startTimeSeconds float NOT NULL, " +
+                "endTimeSeconds float NOT NULL, " +
+                "label varchar(255) NOT NULL, " +
+                "confidence float, " +
+                "metadataJson TEXT, " +
+                "createdAt timestamp NOT NULL, " +
+                "PRIMARY KEY (id))");
+            stmt.execute("CREATE INDEX IF NOT EXISTS idx_ae_job_id ON analysis_events (job_id)");
+            stmt.execute("CREATE INDEX IF NOT EXISTS idx_ae_job_type ON analysis_events (job_id, type)");
+            info("[DB Migration] analysis_events table ensured");
+
+            boolean hasMomentScore = false;
+            boolean hasScoreBreakdown = false;
+            try (ResultSet cols = stmt.executeQuery("PRAGMA table_info(clip_suggestions)")) {
+                while (cols.next()) {
+                    String name = cols.getString("name");
+                    if ("momentScore".equalsIgnoreCase(name)) hasMomentScore = true;
+                    if ("scoreBreakdown".equalsIgnoreCase(name)) hasScoreBreakdown = true;
+                }
+            }
+            if (!hasMomentScore) {
+                stmt.execute("ALTER TABLE clip_suggestions ADD COLUMN momentScore float");
+                info("[DB Migration] Added momentScore column to clip_suggestions");
+            }
+            if (!hasScoreBreakdown) {
+                stmt.execute("ALTER TABLE clip_suggestions ADD COLUMN scoreBreakdown TEXT");
+                info("[DB Migration] Added scoreBreakdown column to clip_suggestions");
+            }
+        } catch (Exception e) {
+            error("[DB Migration] Failed to ensure analysis schema: " + e.getMessage(), e);
+        }
     }
 
     /**
@@ -58,7 +103,7 @@ public class DatabaseInitializer {
                 "PRIMARY KEY (id))");
             info("[DB Migration] scene_boundaries table ensured");
         } catch (Exception e) {
-            error("[DB Migration] Failed to ensure scene_boundaries table: " + e.getMessage());
+            error("[DB Migration] Failed to ensure scene_boundaries table: " + e.getMessage(), e);
         }
     }
 
@@ -100,11 +145,13 @@ public class DatabaseInitializer {
                         migStmt.execute("ALTER TABLE video_jobs_new RENAME TO video_jobs");
                         info("[DB Migration] Successfully added TRANSCRIPTION_REVIEW to CHECK constraint");
                     } catch (Exception e) {
-                        error("[DB Migration] Failed to migrate video_jobs table: " + e.getMessage());
+                        error("[DB Migration] Failed to migrate video_jobs table: " + e.getMessage(), e);
                     } finally {
                         try (Statement fkStmt = conn.createStatement()) {
                             fkStmt.execute("PRAGMA foreign_keys=ON");
-                        } catch (Exception ignored) {}
+                        } catch (Exception fkErr) {
+                            error("[DB Migration] Failed to re-enable foreign keys: " + fkErr.getMessage(), fkErr);
+                        }
                     }
                 } else if (createSql != null) {
                     info("[DB Migration] CHECK constraint already has TRANSCRIPTION_REVIEW, skipping");
@@ -112,7 +159,7 @@ public class DatabaseInitializer {
             }
             rs.close();
         } catch (Exception e) {
-            error("[DB Migration] Error checking/migrating video_jobs table: " + e.getMessage());
+            error("[DB Migration] Error checking/migrating video_jobs table: " + e.getMessage(), e);
         }
     }
 }

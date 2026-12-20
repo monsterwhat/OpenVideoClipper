@@ -1,0 +1,57 @@
+<div class="card moment-row {#if m.suggestion.isSelected}selected{/if}" id="moment-{m.suggestion.id}">
+    <div class="card-content">
+        <div class="level is-mobile" style="margin-bottom: 8px;">
+            <div class="level-left">
+                <div>
+                    <p class="title is-5" style="margin-bottom: 4px;">
+                        {m.suggestion.title}
+                        {#if m.suggestion.isLocked}
+                        <span class="tag is-info is-light is-small">locked</span>
+                        {/if}
+                        {#if m.suggestion.isSelected}
+                        <span class="tag is-success is-light is-small">selected</span>
+                        {/if}
+                    </p>
+                    <p class="subtitle is-6 has-text-grey">
+                        {m.suggestion.formattedStart} - {m.suggestion.formattedEnd}
+                        <span class="tag is-light">{m.suggestion.formattedDuration}</span>
+                    </p>
+                </div>
+            </div>
+            <div class="level-right">
+                <div class="moment-score">
+                    <span class="moment-score-value">{m.scorePercent}%</span>
+                    <span class="moment-score-label">moment score</span>
+                </div>
+            </div>
+        </div>
+        <progress class="progress is-small {#if m.scorePercent >= 70}is-success{#else if m.scorePercent >= 45}is-primary{#else}is-warning{/if}"
+                  value="{m.scorePercent}" max="100">{m.scorePercent}%</progress>
+        <p class="is-size-7" style="margin: 8px 0;">{m.suggestion.reason}</p>
+        {#if m.excerpt}
+        <blockquote class="moment-excerpt">{m.excerpt}</blockquote>
+        {/if}
+        <div class="moment-signals">
+            {#for sig in m.signals}
+            <span class="tag {#if sig.key == 'llm_confidence'}is-light{#else}is-info is-light{/if}">
+                {sig.label} <span class="moment-signal-value">{sig.valueText}</span>
+            </span>
+            {/for}
+        </div>
+        <div class="buttons mt-3">
+            <button class="button is-small {#if m.suggestion.isSelected}is-success{#else}is-light{/if}"
+                    hx-post="/job/{jobId}/moments/{m.suggestion.id}/toggle"
+                    hx-target="#moment-{m.suggestion.id}"
+                    hx-swap="outerHTML">
+                {#if m.suggestion.isSelected}Deselect{#else}Select{/if}
+            </button>
+            <button class="button is-small {#if m.suggestion.isLocked}is-info{#else}is-light{/if}"
+                    hx-post="/job/{jobId}/moments/{m.suggestion.id}/lock"
+                    hx-target="#moment-{m.suggestion.id}"
+                    hx-swap="outerHTML">
+                {#if m.suggestion.isLocked}Unlock{#else}Lock{/if}
+            </button>
+            <a class="button is-small is-light" href="/job/{jobId}/suggestions">Open in Clip Selection</a>
+        </div>
+    </div>
+</div>

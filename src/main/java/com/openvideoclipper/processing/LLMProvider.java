@@ -15,11 +15,19 @@ public interface LLMProvider {
         return extractHighlights(transcription, userPrompt);
     }
 
+    /** Extract highlights with audio-event analysis context (laughter, applause, music, etc.). */
+    default List<Suggestion> extractHighlights(TranscriptionProvider.TranscriptionResult transcription, String userPrompt,
+                                               List<Suggestion> existingClips, List<AudioEventInfo> audioEvents) {
+        return extractHighlights(transcription, userPrompt, existingClips);
+    }
+
     /** Set job context for progress reporting during analysis. No-op default. */
     default void setJobContext(UUID jobId) {}
 
     /** Clear job context after analysis completes. */
     default void clearJobContext() {}
+
+    record AudioEventInfo(double start, double end, String label, double confidence) {}
 
     record Suggestion(double start, double end, String title, String reason, double confidence) {}
 }

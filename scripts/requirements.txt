@@ -1,6 +1,9 @@
 transformers>=4.44.0
 torch>=2.1.0
+numpy>=1.24.0
 soundfile>=0.12.0
 accelerate>=0.30.0
 faster-whisper>=1.0.0
 scenedetect>=0.6.1
+# Audio event analysis (scripts/analyze_audio.py) uses transformers + torch + soundfile + numpy
+# with the MIT/ast-finetuned-audioset-10-10-0.4593 model (downloaded on first use, ~350MB).

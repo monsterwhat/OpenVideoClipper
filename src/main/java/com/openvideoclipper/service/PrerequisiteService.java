@@ -18,7 +18,8 @@ public class PrerequisiteService {
             checkFfmpeg(),
             checkTorch(),
             checkTransformers(),
-            checkSoundfile()
+            checkSoundfile(),
+            checkAudioEvents()
         );
     }
 
@@ -48,6 +49,37 @@ public class PrerequisiteService {
 
     public Prerequisite checkSoundfile() {
         return checkPythonPkg("soundfile", "SoundFile");
+    }
+
+    /** Dependencies for optional audio event analysis (AST through transformers). */
+    public Prerequisite checkAudioEvents() {
+        String hint = "pip install torch transformers soundfile numpy";
+        try {
+            ProcessBuilder pb = new ProcessBuilder(
+                findPython(), "-c",
+                "import torch, transformers, soundfile, numpy; print('torch', torch.__version__, 'transformers', transformers.__version__)"
+            );
+            pb.redirectErrorStream(true);
+            Process p = pb.start();
+            StringBuilder out = new StringBuilder();
+            try (var reader = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    out.append(line);
+                }
+            }
+            boolean done = p.waitFor(30, TimeUnit.SECONDS);
+            if (done && p.exitValue() == 0) {
+                String version = out.toString().trim();
+                if (version.length() > 80) version = version.substring(0, 80) + "...";
+                return new Prerequisite("audio-events", "Audio Events (AST)", true,
+                    version.isEmpty() ? "ok" : version, null);
+            }
+        } catch (Exception e) {
+            com.openvideoclipper.utils.LogUtil.warn(
+                "[PrerequisiteService] Audio events prerequisite check failed: " + e.getMessage());
+        }
+        return new Prerequisite("audio-events", "Audio Events (AST)", false, null, hint);
     }
 
     private Prerequisite checkCmd(String cmd, String arg, String label, String hint) {

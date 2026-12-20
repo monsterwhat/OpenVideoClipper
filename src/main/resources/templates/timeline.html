@@ -1,0 +1,218 @@
+{#include base.html}
+{#pageTitle}Timeline - {job.originalFilename}{/}
+
+{#content}
+<nav class="breadcrumb" aria-label="breadcrumbs">
+    <ul>
+        <li><a href="/">Home</a></li>
+        <li><a href="/job/{job.id}">{job.originalFilename}</a></li>
+        <li class="is-active"><a href="#">Timeline</a></li>
+    </ul>
+</nav>
+
+<div class="level">
+    <div class="level-left">
+        <div>
+            <h1 class="title">Advanced Timeline</h1>
+            <p class="subtitle">{job.originalFilename} &middot; {formattedDuration}</p>
+        </div>
+    </div>
+    <div class="level-right">
+        <div class="buttons">
+            <a class="button is-light" href="/job/{job.id}">Job Detail</a>
+            <a class="button is-light" href="/job/{job.id}/suggestions">Clip Suggestions</a>
+            <a class="button is-light" href="/job/{job.id}/moments">Moment Explorer</a>
+        </div>
+    </div>
+</div>
+
+<div class="box">
+    <div class="columns is-variable is-4">
+        <div class="column is-two-fifths">
+            <video id="timeline-video" controls playsinline preload="metadata"
+                   style="width: 100%; background: #000; border-radius: 4px;"
+                   src="/job/{job.id}/video">
+                Your browser does not support the video tag.
+            </video>
+            <p class="has-text-grey is-size-7 mt-2">Click any block on the timeline to jump to that moment.</p>
+            <div class="timeline-legend mt-3">
+                <span class="tag timeline-legend-item">Transcript</span>
+                <span class="tag is-link is-light">Speakers</span>
+                <span class="tag is-warning is-light">Events</span>
+                <span class="tag is-success is-light">Highlights</span>
+            </div>
+        </div>
+        <div class="column">
+            <div class="timeline-wrapper" id="timeline-wrapper">
+                <div class="timeline-ruler" id="timeline-ruler">
+                    {#for tick in ticks}
+                    <div class="timeline-tick" style="left: {tick.leftPct}%;">
+                        <span>{tick.label}</span>
+                    </div>
+                    {/for}
+                </div>
+
+                <div class="timeline-track-label">Highlights</div>
+                <div class="timeline-track timeline-highlights-track">
+                    {#if highlightItems.isEmpty()}
+                    <span class="timeline-empty">No highlight suggestions yet.</span>
+                    {#else}
+                    {#for item in highlightItems}
+                    <div class="timeline-item {item.cssClass}"
+                         style="left: {item.leftPct}%; width: {item.widthPct}%;"
+                         data-seek-start="{item.start}"
+                         title="{item.label} ({item.startFmt} - {item.endFmt}) {item.detail}">
+                        <span class="timeline-item-label">{item.label}</span>
+                    </div>
+                    {/for}
+                    {/if}
+                </div>
+
+                <div class="timeline-track-label">Events (scenes, vision, audio)</div>
+                {#if !eventFilters.isEmpty()}
+                <div class="timeline-event-filters" id="timeline-event-filters">
+                    {#for filter in eventFilters}
+                    <button type="button" class="button is-small timeline-event-filter{#if filter.kind == ''} is-info{/if}"
+                            data-filter-kind="{filter.kind}" data-filter-label="{filter.eventLabel}">
+                        {filter.label}
+                    </button>
+                    {/for}
+                </div>
+                {/if}
+                <div class="timeline-track timeline-events-track" style="height: {eventTrackHeight}px;">
+                    {#if eventItems.isEmpty()}
+                    <span class="timeline-empty">No scene cuts or analysis events recorded yet.</span>
+                    {#else}
+                    {#for item in eventItems}
+                    <div class="timeline-item {item.cssClass}"
+                         style="left: {item.leftPct}%; width: {item.widthPct}%; top: {item.topPx}px;"
+                         data-seek-start="{item.start}"
+                         data-event-kind="{item.kind}"
+                         data-event-label="{item.label}"
+                         title="{item.label} ({item.startFmt} - {item.endFmt}) {item.detail}">
+                        <span class="timeline-item-label">{item.label}</span>
+                    </div>
+                    {/for}
+                    {/if}
+                </div>
+
+                <div class="timeline-track-label">Speaker labels</div>
+                <div class="timeline-track timeline-speakers-track" style="height: {speakerTrackHeight}px;">
+                    {#if speakerItems.isEmpty()}
+                    <span class="timeline-empty">No speaker labels available. Speaker diarization runs during analysis when pyannote.audio is installed.</span>
+                    {#else}
+                    {#for item in speakerItems}
+                    <div class="timeline-item {item.cssClass}"
+                         style="left: {item.leftPct}%; width: {item.widthPct}%; top: {item.topPx}px;"
+                         data-seek-start="{item.start}"
+                         title="{item.label} ({item.startFmt} - {item.endFmt})">
+                        <span class="timeline-item-label">{item.label}</span>
+                    </div>
+                    {/for}
+                    {/if}
+                </div>
+
+                <div class="timeline-track-label">Transcription</div>
+                <div class="timeline-track timeline-transcript-track">
+                    {#if transcriptItems.isEmpty()}
+                    <span class="timeline-empty">No transcription segments available yet.</span>
+                    {#else}
+                    {#for item in transcriptItems}
+                    <div class="timeline-item timeline-transcript-item"
+                         style="left: {item.leftPct}%; width: {item.widthPct}%;"
+                         data-seek-start="{item.start}"
+                         title="{item.startFmt} - {item.endFmt}: {item.label}">
+                        <span class="timeline-item-label">{item.label}</span>
+                    </div>
+                    {/for}
+                    {/if}
+                </div>
+
+                <div class="timeline-playhead" id="timeline-playhead" style="left: 0%;"></div>
+            </div>
+        </div>
+    </div>
+</div>
+
+{#if !transcriptItems.isEmpty()}
+<div class="box">
+    <h2 class="title is-6">Transcript</h2>
+    <div id="timeline-transcript-list" class="timeline-transcript-list">
+        {#for item in transcriptItems}
+        <div class="timeline-transcript-row" data-start="{item.start}" data-end="{item.end}">
+            <span class="timeline-transcript-time">{item.startFmt}</span>
+            <span class="timeline-transcript-text">{item.label}</span>
+        </div>
+        {/for}
+    </div>
+</div>
+{/if}
+
+<script>
+(function() {
+    var video = document.getElementById('timeline-video');
+    var playhead = document.getElementById('timeline-playhead');
+    var duration = {durationSeconds};
+    if (!video) return;
+
+    function seekTo(t) {
+        if (!isFinite(t)) return;
+        var max = duration > 0 ? duration : (isFinite(video.duration) ? video.duration : t);
+        video.currentTime = Math.max(0, Math.min(t, max));
+        var p = video.play();
+        if (p && p.catch) {
+            p.catch(function(err) { console.warn('[timeline] playback blocked:', err); });
+        }
+    }
+
+    document.querySelectorAll('[data-seek-start]').forEach(function(el) {
+        el.addEventListener('click', function() {
+            seekTo(parseFloat(el.dataset.seekStart));
+        });
+    });
+
+    var filterButtons = document.querySelectorAll('.timeline-event-filter');
+    filterButtons.forEach(function(btn) {
+        btn.addEventListener('click', function() {
+            filterButtons.forEach(function(b) { b.classList.remove('is-info'); });
+            btn.classList.add('is-info');
+            var kind = btn.dataset.filterKind || '';
+            var label = btn.dataset.filterLabel || '';
+            document.querySelectorAll('.timeline-event-item').forEach(function(item) {
+                var match = !kind || (item.dataset.eventKind === kind
+                    && (!label || item.dataset.eventLabel === label));
+                item.classList.toggle('is-hidden', !match);
+            });
+        });
+    });
+
+    var ruler = document.getElementById('timeline-ruler');
+    if (ruler) {
+        ruler.addEventListener('click', function(ev) {
+            var rect = ruler.getBoundingClientRect();
+            if (!rect.width) return;
+            var frac = (ev.clientX - rect.left) / rect.width;
+            if (isFinite(frac) && duration > 0) seekTo(frac * duration);
+        });
+    }
+
+    var rows = document.querySelectorAll('.timeline-transcript-row');
+    video.addEventListener('timeupdate', function() {
+        var d = duration || video.duration || 1;
+        var pct = Math.max(0, Math.min(100, (video.currentTime / d) * 100));
+        if (playhead) playhead.style.left = pct + '%';
+        rows.forEach(function(row) {
+            var start = parseFloat(row.dataset.start);
+            var end = parseFloat(row.dataset.end);
+            row.classList.toggle('active', video.currentTime >= start && video.currentTime < end);
+        });
+        document.querySelectorAll('.timeline-transcript-item').forEach(function(el) {
+            var start = parseFloat(el.dataset.seekStart);
+            var end = start + (parseFloat(el.style.width) || 0) / 100 * d;
+            el.classList.toggle('active', video.currentTime >= start && video.currentTime < end);
+        });
+    });
+})();
+</script>
+{/}
+{/include}

@@ -97,16 +97,16 @@
     <p class="has-text-grey">Please review the text below to ensure accuracy before AI analysis.</p>
     <div class="buttons is-centered" style="margin-top: 16px;">
         <a class="button is-info is-large" href="/job/{job.id}/transcription">View Full Transcript</a>
+        <a class="button is-outlined" href="/job/{job.id}/timeline">Timeline</a>
     </div>
 </div>
 {#else if job.status.name == 'ANALYZING'}
-<div class="has-text-centered" style="margin-top: 20px;">
-    {#if processingPhase.startsWith('analyzing')}
+<div style="margin-top: 20px;">
     <div class="phase-card">
         <div class="phase-header">
             <div class="phase-icon active">&#9889;</div>
             <div>
-                <div class="phase-label active">{processingPhaseLabel}</div>
+                <div class="phase-label active">{#if processingPhaseLabel}{processingPhaseLabel}{#else}Analyzing with AI to find highlights...{/if}</div>
                 <div class="phase-sub">
                     {#if phaseDetailLabel}
                     <span class="tag is-link is-light" style="font-size: 0.85rem;">{phaseDetailLabel}</span>
@@ -120,19 +120,40 @@
         <progress id="progress-bar-value" class="progress is-small is-link" value="{transcriptionProgress}" max="100">{transcriptionProgress}%</progress>
         <div style="display: flex; justify-content: space-between; margin-top: 6px;">
             <div>
-                <span id="phase-active-label" class="has-text-grey" style="font-size: 13px;">{processingPhaseLabel}</span>
+                <span id="phase-active-label" class="has-text-grey" style="font-size: 13px;">{#if processingPhaseLabel}{processingPhaseLabel}{#else}Analyzing with AI...{/if}</span>
                 <span id="phase-detail-message" class="has-text-grey is-size-7" style="display: block; margin-top: 2px;">
                     {#if phaseDetailLabel}{phaseDetailLabel}{/if}
                 </span>
             </div>
             <span id="phase-percent" class="has-text-grey" style="font-size: 13px; font-variant-numeric: tabular-nums;">{transcriptionProgress}%</span>
         </div>
+        {#if !analysisSteps.isEmpty()}
+        <div class="analysis-steps" id="analysis-steps-list">
+            {#for step in analysisSteps}
+            <div class="analysis-step {step.status}" data-step-id="{step.id}">
+                <span class="analysis-step-icon">
+                    {#if step.status == 'completed'}&#10003;
+                    {#else if step.status == 'failed'}&#10007;
+                    {#else if step.status == 'skipped'}&ndash;
+                    {#else if step.status == 'running'}&#9881;
+                    {#else}&#9675;{/if}
+                </span>
+                <div class="analysis-step-body">
+                    <div class="analysis-step-label">{step.label}</div>
+                    {#if step.detail}
+                    <div class="analysis-step-detail">{step.detail}</div>
+                    {/if}
+                    {#if step.status == 'running'}
+                    <progress class="progress is-small is-link" value="{step.progress}" max="100">{step.progress}%</progress>
+                    {/if}
+                </div>
+                <span class="analysis-step-status">{step.status}</span>
+            </div>
+            {/for}
+        </div>
+        {/if}
     </div>
-    {#else}
-    <progress id="progress-bar-value" class="progress is-small is-link" value="0" max="100"></progress>
-    <p id="phase-active-label" class="has-text-grey" style="margin-top: 8px;">Analyzing with AI to find highlights...</p>
-    {/if}
-    <p style="margin-top: 12px;"><a href="/job/{job.id}/transcription">View Transcript</a></p>
+    <p class="has-text-centered" style="margin-top: 12px;"><a href="/job/{job.id}/transcription">View Transcript</a></p>
 </div>
 {#else if job.status.name == 'SUGGESTIONS_READY'}
 <div class="has-text-centered" style="margin-top: 20px;">
@@ -140,6 +161,8 @@
     <p class="subtitle">{suggestionCount} clip suggestions generated</p>
     <div class="buttons is-centered">
         <a class="button is-primary is-large" href="/job/{job.id}/suggestions">Review &amp; Select Clips</a>
+        <a class="button is-info is-light" href="/job/{job.id}/moments">Moment Explorer</a>
+        <a class="button is-outlined" href="/job/{job.id}/timeline">Timeline</a>
         <a class="button is-outlined" href="/job/{job.id}/transcription">View Transcript</a>
     </div>
     {#else}
@@ -147,6 +170,7 @@
     <p class="has-text-grey" style="margin-bottom: 16px;">The LLM returned an empty result. Try re-analyzing with a different prompt.</p>
     <div class="buttons is-centered">
         <a class="button is-warning is-large" href="/job/{job.id}/suggestions">Re-analyze</a>
+        <a class="button is-outlined" href="/job/{job.id}/timeline">Timeline</a>
         <a class="button is-outlined" href="/job/{job.id}/transcription">View Transcript</a>
     </div>
     {/if}
@@ -162,6 +186,8 @@
     <p class="subtitle has-text-success">Clipping complete!</p>
     <div class="buttons is-centered">
         <a class="button is-primary is-large" href="/job/{job.id}/results">View Results</a>
+        <a class="button is-info is-light" href="/job/{job.id}/moments">Moment Explorer</a>
+        <a class="button is-outlined" href="/job/{job.id}/timeline">Timeline</a>
         <a class="button is-outlined" href="/job/{job.id}/transcription">View Transcript</a>
     </div>
 </div>

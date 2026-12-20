@@ -67,7 +67,7 @@
 
   // Restore notification: check for unsaved edits on load
   if (window.OVCState) {
-    var unsyncedCount = OVCState.getUnsyncedCount();
+    var unsyncedCount = window.OVCState.getUnsyncedCount();
     if (unsyncedCount > 0) {
       showToast('You have ' + unsyncedCount + ' unsaved transcription edit' + (unsyncedCount === 1 ? '' : 's') + '.', 'warning', 8000);
     }

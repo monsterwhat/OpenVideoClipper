@@ -24,6 +24,12 @@
         </div>
         <div class="level-right">
             <div class="buttons">
+                {#if job.status.name != 'UPLOADED'}
+                <a class="button is-light is-small" href="/job/{job.id}/timeline">Timeline</a>
+                {/if}
+                {#if suggestionCount > 0}
+                <a class="button is-link is-light is-small" href="/job/{job.id}/moments">Moment Explorer</a>
+                {/if}
                 {#include fragments/statusBar.html /}
                 <form method="POST" action="/job/{job.id}/delete" hx-confirm="Delete this job and all its files?" style="display:inline">
                     <button class="button is-danger is-small" type="submit">Delete</button>
@@ -107,7 +113,10 @@
         var colorClass = 'is-primary';
         if (phase === 'extracting_audio') colorClass = 'is-warning';
         else if (phase === 'transcribing') colorClass = 'is-info';
-        else if (phase && phase.indexOf('analyzing') === 0) colorClass = 'is-link';
+        else if (phase && (phase.indexOf('analyzing') === 0 || phase.indexOf('vision_') === 0
+                 || phase === 'detecting_scenes' || phase === 'diarizing_speakers' || phase === 'scoring')) {
+            colorClass = 'is-link';
+        }
         // Remove only Bulma color classes so size classes (is-small) survive
         ['is-primary', 'is-link', 'is-info', 'is-success', 'is-warning', 'is-danger'].forEach(function(c) {
             bar.classList.remove(c);
@@ -130,6 +139,26 @@
             if (phaseSubLabel) detailParts.push(phaseSubLabel);
             detailMsg.textContent = detailParts.join(' - ');
         }
+    }
+
+    function updateAnalysisSteps(steps) {
+        if (!steps || !steps.length) return;
+        var list = document.getElementById('analysis-steps-list');
+        if (!list) return;
+        steps.forEach(function(step) {
+            var row = list.querySelector('[data-step-id="' + step.id + '"]');
+            if (!row) return;
+            row.className = 'analysis-step ' + (step.status || 'pending');
+            var detailEl = row.querySelector('.analysis-step-detail');
+            if (detailEl) detailEl.textContent = step.detail || '';
+            var statusEl = row.querySelector('.analysis-step-status');
+            if (statusEl) statusEl.textContent = step.status || '';
+            var bar = row.querySelector('progress');
+            if (bar && typeof step.progress === 'number') {
+                bar.value = step.progress;
+                bar.textContent = step.progress + '%';
+            }
+        });
     }
 
     var STATUS_BADGE_MAP = {
@@ -222,6 +251,7 @@
 
         updateProgressBar(progress, phase);
         updatePhaseLabel(data.phaseLabel, data.phaseDetailLabel, data.phaseSubLabel);
+        updateAnalysisSteps(data.analysisSteps);
         showLiveTranscription(status);
 
         var phaseChanged = phase !== prevPhase;

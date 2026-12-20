@@ -43,9 +43,9 @@
                     </div>
                 </div>
 
-                {#if param.error}
+                {#if error}
                 <div class="notification is-danger upload-error" style="margin-top: 16px;">
-                    {param.error}
+                    {error}
                 </div>
                 {/if}
             </div>
@@ -101,6 +101,7 @@
                             <span class="phase-status" id="phase-analyze-status">Waiting...</span>
                         </div>
                     </div>
+                    <div id="upload-analysis-steps" class="analysis-steps" style="display: none; margin-top: 12px;"></div>
 
                     <!-- Progress bar for active phase -->
                     <div style="margin-top: 16px;">
@@ -199,6 +200,7 @@
     let selectedFile = null;
     let pollInterval = null;
     let currentJobId = null;
+    let processingDoneHandled = false;
     const CHUNK_SECONDS = 5;
 
     // ── File Selection ──
@@ -336,6 +338,7 @@
     // ── Processing Phase Display ──
     function transitionToProcessing(jobId, fileName, fileSize, fileType) {
         currentJobId = jobId;
+        processingDoneHandled = false;
         progressArea.style.display = 'none';
         processingArea.style.display = 'block';
         document.getElementById('processing-file-name').textContent = fileName;
@@ -391,6 +394,8 @@
     }
 
     function onProcessingDone(jobId) {
+        if (processingDoneHandled) return;
+        processingDoneHandled = true;
         if (pollInterval) {
             clearInterval(pollInterval);
             pollInterval = null;
@@ -403,37 +408,54 @@
             .then(function(html) {
                 var doneArea = document.getElementById('processing-done-area');
                 var doneContent = document.getElementById('processing-done-content');
+                if (!doneArea || !doneContent) return;
                 doneArea.style.display = 'block';
 
-                // Check status from the response
-                if (html.indexOf('SUGGESTIONS_READY') > -1) {
+                var parser = new DOMParser();
+                var doc = parser.parseFromString(html, 'text/html');
+                var statusEl = doc.querySelector('[data-job-status]');
+                var status = statusEl ? (statusEl.getAttribute('data-job-status') || '') : '';
+
+                if (status === 'SUGGESTIONS_READY') {
                     doneContent.innerHTML =
                         '<p class="subtitle has-text-info">Processing complete! Clip suggestions are ready.</p>' +
                         '<div class="buttons is-centered" style="margin-top: 12px;">' +
                         '<a class="button is-primary is-large" href="/job/' + jobId + '/suggestions">Review &amp; Select Clips</a>' +
                         '<a class="button is-outlined" href="/job/' + jobId + '">View Job</a>' +
                         '</div>';
-                } else if (html.indexOf('TRANSCRIPTION_REVIEW') > -1) {
+                } else if (status === 'TRANSCRIPTION_REVIEW') {
                     doneContent.innerHTML =
                         '<p class="subtitle has-text-info">Transcription complete! Review before AI analysis.</p>' +
                         '<div class="buttons is-centered" style="margin-top: 12px;">' +
                         '<a class="button is-info is-large" href="/job/' + jobId + '/transcription">Review Transcript</a>' +
                         '<a class="button is-outlined" href="/job/' + jobId + '">View Job</a>' +
                         '</div>';
-                } else if (html.indexOf('COMPLETED') > -1) {
+                } else if (status === 'COMPLETED') {
                     doneContent.innerHTML =
                         '<p class="subtitle has-text-success">All done! Your clips are ready.</p>' +
                         '<div class="buttons is-centered" style="margin-top: 12px;">' +
                         '<a class="button is-primary is-large" href="/job/' + jobId + '/results">View Results</a>' +
                         '<a class="button is-outlined" href="/job/' + jobId + '">View Job</a>' +
                         '</div>';
-                } else if (html.indexOf('FAILED') > -1) {
+                } else if (status === 'FAILED') {
                     doneContent.innerHTML =
                         '<p class="subtitle has-text-danger">Processing failed.</p>' +
                         '<div class="buttons is-centered" style="margin-top: 12px;">' +
                         '<a class="button is-info" href="/job/' + jobId + '">View Details</a>' +
                         '</div>';
                 } else {
+                    doneContent.innerHTML =
+                        '<div class="buttons is-centered" style="margin-top: 12px;">' +
+                        '<a class="button is-primary" href="/job/' + jobId + '">View Job Details</a>' +
+                        '</div>';
+                }
+            })
+            .catch(function(err) {
+                console.warn('Done-state fetch failed:', err);
+                var doneArea = document.getElementById('processing-done-area');
+                var doneContent = document.getElementById('processing-done-content');
+                if (doneArea && doneContent) {
+                    doneArea.style.display = 'block';
                     doneContent.innerHTML =
                         '<div class="buttons is-centered" style="margin-top: 12px;">' +
                         '<a class="button is-primary" href="/job/' + jobId + '">View Job Details</a>' +
@@ -447,24 +469,29 @@
     var uploadChunkTimer = null;
     var uploadLastChunkIndex = -1;
     var uploadTranscribing = false;
+    var uploadVideoWired = false;
+    var uploadVideoJobId = null;
 
     function showUploadLiveTranscription(jobId) {
         var container = document.getElementById('upload-live-transcription');
         if (!container) return;
         var vid = document.getElementById('upload-review-video');
-        if (vid && !vid.src) {
+        if (vid && uploadVideoJobId !== jobId) {
             vid.src = '/job/' + jobId + '/video';
+            uploadVideoJobId = jobId;
+            uploadVideoWired = false;
         }
         container.style.display = 'block';
         container.dataset.jobId = jobId;
 
-        // Volume persistence
-        var savedVol = localStorage.getItem('ovc-upload-volume');
-        if (savedVol !== null && vid) {
-            var v = parseFloat(savedVol);
-            if (!isNaN(v) && v >= 0 && v <= 1) vid.volume = v;
-        }
-        if (vid) {
+        if (!uploadVideoWired && vid) {
+            uploadVideoWired = true;
+            // Volume persistence
+            var savedVol = localStorage.getItem('ovc-upload-volume');
+            if (savedVol !== null) {
+                var v = parseFloat(savedVol);
+                if (!isNaN(v) && v >= 0 && v <= 1) vid.volume = v;
+            }
             vid.addEventListener('volumechange', function() {
                 localStorage.setItem('ovc-upload-volume', vid.volume);
             });
@@ -513,7 +540,8 @@
                     uploadChunkTimer = setTimeout(function() { uploadFetchChunks(jobId); }, 2000);
                 }
             })
-            .catch(function() {
+            .catch(function(err) {
+                console.warn('Chunk poll failed:', err);
                 if (uploadTranscribing) {
                     uploadChunkTimer = setTimeout(function() { uploadFetchChunks(jobId); }, 3000);
                 }
@@ -662,6 +690,18 @@
 
                 var pct = parseProgress(doc);
 
+                // Mirror granular analysis steps rendered in the progress fragment
+                var stepsContainer = document.getElementById('upload-analysis-steps');
+                var stepsSource = doc.getElementById('analysis-steps-list');
+                if (stepsContainer) {
+                    if (stepsSource) {
+                        stepsContainer.innerHTML = stepsSource.innerHTML;
+                        stepsContainer.style.display = 'block';
+                    } else {
+                        stepsContainer.style.display = 'none';
+                    }
+                }
+
                 // Use rawPhase from backend as authoritative source
                 if (rawPhase === 'extracting_audio') {
                     setPhaseState('phase-extract', 'active', pct + '%');
@@ -709,6 +749,8 @@
                     } else if (rawPhase.startsWith('refining_pass_')) {
                         var passNum = rawPhase.replace('refining_pass_', '');
                         setDetailMessage('Multi-pass refinement #' + passNum + ' — merging overlaps & re-ranking');
+                    } else if (rawPhase === 'analyzing_audio_events') {
+                        setDetailMessage('Detecting audio events (laughter, clapping, cheering, music)...');
                     } else if (pct < 20) {
                         setDetailMessage('Scanning transcript for key moments...');
                     } else if (pct < 50) {
@@ -719,15 +761,36 @@
                         setDetailMessage('Ranking and merging highlight candidates...');
                     }
                 }
+                else if (rawPhase === 'detecting_scenes' || rawPhase === 'diarizing_speakers'
+                         || rawPhase.startsWith('vision_') || rawPhase === 'scoring') {
+                    setPhaseState('phase-extract', 'done', 'Complete');
+                    setPhaseState('phase-transcribe', 'done', 'Complete');
+                    setPhaseState('phase-analyze', 'active', pct + '%');
+                    updatePhaseProgress(pct);
+                    setPhaseLabel(phaseLabel || 'Analyzing content with AI...');
+                    if (rawPhase === 'detecting_scenes') {
+                        setDetailMessage('Detecting scene cuts...');
+                    } else if (rawPhase === 'diarizing_speakers') {
+                        setDetailMessage('Detecting speaker segments...');
+                    } else if (rawPhase === 'vision_frames') {
+                        setDetailMessage('Extracting video frames for vision analysis...');
+                    } else if (rawPhase.startsWith('vision_batch_')) {
+                        setDetailMessage('Analyzing frame batch ' + rawPhase.replace('vision_batch_', '') + ' with the vision model...');
+                    } else if (rawPhase === 'vision_refine') {
+                        setDetailMessage('Refining visual moment candidates...');
+                    } else if (rawPhase === 'scoring') {
+                        setDetailMessage('Scoring highlights from confidence and event signals...');
+                    }
+                }
                 else if (status === 'TRANSCRIPTION_REVIEW') {
                     setPhaseState('phase-extract', 'done', 'Complete');
                     setPhaseState('phase-transcribe', 'done', 'Complete');
-                    setPhaseState('phase-analyze', 'active', 'Starting...');
+                    setPhaseState('phase-analyze', 'pending', 'Review needed');
                     updatePhaseProgress(0);
-                    setPhaseLabel('Transcription complete, starting AI analysis...');
-                    setDetailMessage('Preparing transcript for analysis...');
+                    setPhaseLabel('Transcription complete — review before AI analysis');
+                    setDetailMessage('Open the transcript review page to continue.');
                     showUploadLiveTranscription(jobId);
-                    // Keep polling — processing auto-continues to analysis
+                    onProcessingDone(jobId);
                 }
                 else if (status === 'SUGGESTIONS_READY' || status === 'COMPLETED') {
                     setPhaseState('phase-extract', 'done', 'Complete');

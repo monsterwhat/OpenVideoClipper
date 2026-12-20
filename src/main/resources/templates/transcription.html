@@ -18,13 +18,17 @@
         </div>
     </div>
     <div class="level-right">
-        <button class="button is-light" onclick="copyTranscript()" title="Copy full transcript to clipboard">Copy</button>
-        <form method="POST" action="/job/{job.id}/suggestions/select-all" style="display: inline;">
-            <button class="button is-info">Select All</button>
-        </form>
-        <a class="button is-primary" href="/job/{job.id}/suggestions">
-            Review &amp; Select Clips
-        </a>
+        <div class="buttons">
+            <button class="button is-light" onclick="copyTranscript()" title="Copy full transcript to clipboard">Copy</button>
+            <a class="button is-light" href="/job/{job.id}/timeline">Timeline</a>
+            <a class="button is-light" href="/job/{job.id}/moments">Moment Explorer</a>
+            <form method="POST" action="/job/{job.id}/suggestions/select-all" style="display: inline;">
+                <button class="button is-info">Select All</button>
+            </form>
+            <a class="button is-primary" href="/job/{job.id}/suggestions">
+                Review &amp; Select Clips
+            </a>
+        </div>
     </div>
 </div>
 
@@ -46,10 +50,8 @@
         {#for span in spans}
             {#if span.highlighted}
             <span class="transcript-highlight {#if span.isSelected}selected{/if}"
-                  hx-post="/job/{job.id}/suggestions/{span.suggestionId}/toggle"
-                  hx-trigger="click"
-                  hx-target="closest .transcript-highlight"
-                  hx-swap="outerHTML">
+                  data-suggestion-id="{span.suggestionId}"
+                  title="Click to toggle selection">
                 {span.text}
                 <span class="suggestion-tag tag is-small {#if span.isSelected}is-success{#else}is-warning{/if}">
                     {span.suggestionTitle}
@@ -73,7 +75,8 @@ function copyTranscript() {
     }
     navigator.clipboard.writeText(text.trim()).then(function() {
         if (window.showToast) showToast('Transcript copied to clipboard', 'success');
-    }).catch(function() {
+    }).catch(function(err) {
+        console.warn('Clipboard API failed, falling back to execCommand:', err);
         var ta = document.createElement('textarea');
         ta.value = text.trim();
         document.body.appendChild(ta);
@@ -83,6 +86,38 @@ function copyTranscript() {
         if (window.showToast) showToast('Transcript copied to clipboard', 'success');
     });
 }
+
+(function() {
+    var jobId = '{job.id}';
+    var content = document.querySelector('.transcript-content');
+    if (!content || !jobId) return;
+    content.addEventListener('click', function(ev) {
+        var highlight = ev.target.closest('.transcript-highlight');
+        if (!highlight) return;
+        var sid = highlight.dataset.suggestionId;
+        if (!sid) return;
+        fetch('/job/' + jobId + '/suggestions/' + sid + '/toggle', { method: 'POST' })
+            .then(function(resp) {
+                if (!resp.ok) throw new Error('HTTP ' + resp.status);
+                var selected = highlight.classList.toggle('selected');
+                var tag = highlight.querySelector('.suggestion-tag');
+                if (tag) {
+                    tag.classList.remove('is-success', 'is-warning');
+                    tag.classList.add(selected ? 'is-success' : 'is-warning');
+                }
+                return fetch('/job/' + jobId + '/suggestions/count');
+            })
+            .then(function(resp) { return resp && resp.ok ? resp.json() : null; })
+            .then(function(data) {
+                var countEl = document.getElementById('selected-count');
+                if (countEl && data) countEl.textContent = 'Selected: ' + data.count;
+            })
+            .catch(function(err) {
+                console.warn('[transcription] toggle failed:', err);
+                if (window.showToast) showToast('Failed to update selection', 'danger');
+            });
+    });
+})();
 </script>
 {/}
 {/include}

@@ -98,7 +98,9 @@ UPLOADED → TRANSCRIBING → TRANSCRIPTION_REVIEW → ANALYZING → SUGGESTIONS
 | `VideoService` | Core orchestrator — upload, pipeline state machine, transcription rebuild |
 | `JobExecutionManager` | Fixed thread pool (4 workers), tracks active jobs, progress, and phase labels |
 | `TranscriptionService` | Provider-agnostic — delegates to Parakeet or FasterWhisper via factory |
-| `LLMProvider` / `LLMProviderFactory` | Calls Ollama REST API to extract highlight suggestions from transcript segments |
+| `LLMProvider` / `LLMProviderFactory` | Calls the configured LLM runtime (Ollama native API or Bionic OpenAI-compatible API) to extract highlight suggestions from transcript segments |
+| `LlmClient` / `LlmModelService` | Provider abstraction for text/vision calls and model listing (Ollama `/api/tags` or Bionic `GET /models`) |
+| `AudioEventAnalysisProvider` | Optional AudioSet event detection via AST (laughter, clapping, cheering, applause, music, etc.) |
 | `VideoClippingService` | FFmpeg wrapper — audio extraction, duration probing, clip cutting |
 | `TranscriptionChunkBatchService` | Batches chunk DB writes for streaming transcription performance |
 | `SettingsService` / `SetupService` | Config persistence (Ollama URL, model, provider, analysis params) |
@@ -110,13 +112,16 @@ UPLOADED → TRANSCRIBING → TRANSCRIPTION_REVIEW → ANALYZING → SUGGESTIONS
 |---|---|
 | `transcribe_parakeet.py` | Streaming transcription with NVIDIA Parakeet (15s chunks, 5s overlap) |
 | `transcribe_faster_whisper.py` | Streaming transcription with Faster-Whisper (CTranslate2, model configurable) |
-| `detect_scenes.py` | Scene-cut detection via PySceneDetect (Phase 2 — not yet wired in) |
+| `detect_scenes.py` | Scene-cut detection via PySceneDetect |
+| `analyze_audio.py` | Optional AudioSet audio-event detection via transformers AST (`MIT/ast-finetuned-audioset-10-10-0.4593`) |
 
 ### Data Model (SQLite)
 
 - **VideoJob** — central entity: file path, status, transcription text, word timestamps, duration
 - **TranscriptionChunk** — indexed chunks from streaming transcription (for live display + editing)
-- **ClipSuggestion** — AI-generated moment suggestions with time range, title, reason, confidence, locked/selected state
+- **ClipSuggestion** — AI-generated moment suggestions with time range, title, reason, confidence, locked/selected state, plus moment score breakdown
+- **AnalysisEvent** — timestamped analysis signals by type (`audio`, `vision`, `speaker`) used by the timeline, LLM context and moment scoring
+- **SceneBoundary** — detected scene cut boundaries
 - **Clip** — final generated video clip file reference
 
 ---
@@ -223,7 +228,7 @@ run-dev.bat
 build-uberjar.bat
 
 # Run
-java -jar target/ovc-1.1.1-runner.jar
+java -jar target/ovc-1.2.0-runner.jar
 ```
 
 ### First Run
@@ -242,8 +247,15 @@ All settings are stored in `application.properties` with runtime overrides via t
 
 | Setting | Default | Description |
 |---|---|---|
+| `ovc.llm.provider` | `ollama` | LLM runtime: `ollama` (native API) or `bionic` (OpenAI-compatible API) |
 | `ovc.ollama.url` | `http://localhost:11434` | Ollama server URL |
-| `ovc.ollama.model` | `qwen2.5` | LLM model for analysis |
+| `ovc.ollama.model` | `qwen2.5` | Ollama LLM model for analysis |
+| `ovc.bionic.url` | `http://localhost:1234/v1` | Bionic (LM Studio successor) OpenAI-compatible base URL |
+| `ovc.bionic.api-key` | unset | Optional Bionic Bearer token (never logged) |
+| `ovc.bionic.analysis-model` | `qwen2.5-7b-instruct` | Bionic text model for transcript analysis/highlight extraction |
+| `ovc.bionic.refinement-model` | unset | Optional separate Bionic model for refinement (empty = analysis model) |
+| `ovc.bionic.vision-model` | `qwen2.5-vl-7b-instruct` | Bionic multimodal model for frame analysis |
+| `ovc.bionic.model` | unset | Legacy single-model fallback when role-specific Bionic keys are absent |
 | `ovc.transcription.provider` | `parakeet` | `parakeet` or `faster-whisper` |
 | `ovc.transcription.model` | `large-v3` | Whisper model size |
 | `ovc.analysis.segment-size` | `3000` | Words per analysis segment |
@@ -251,6 +263,11 @@ All settings are stored in `application.properties` with runtime overrides via t
 | `ovc.analysis.max-suggestions` | `15` | Max clip suggestions per video |
 | `ovc.clip.codec` | `copy` | FFmpeg codec (`copy` = no re-encode) |
 | `ovc.clip.format` | `mp4` | Output container format |
+| `ovc.audio-events.enabled` | `false` | Opt-in AudioSet audio event analysis (laughter, clapping, cheering, applause, music, etc.) |
+| `ovc.audio-events.model` | `MIT/ast-finetuned-audioset-10-10-0.4593` | AST audio-classification model (BSD-3-Clause, ~350MB; cached on first use) |
+| `ovc.audio-events.threshold` | `0.35` | Minimum event confidence score (0–1) |
+| `ovc.audio-events.min-duration` | `1.0` | Drop merged audio events shorter than this (seconds) |
+| `ovc.audio-events.merge-gap` | `0.5` | Merge same-label events separated by at most this gap (seconds) |
 
 ---
 

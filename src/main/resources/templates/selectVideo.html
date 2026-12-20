@@ -14,9 +14,12 @@
     <h1 class="title">Select a Video File</h1>
     <p class="subtitle has-text-grey">Browse your filesystem to select a video to clip</p>
 
-    {#set actionUrl="/job/create-from-file" /}
-    {#set formId="use-file-form" /}
-    {#set buttonText="Use This Video" /}
+    {#if error}
+    <div class="notification is-danger" style="margin-top: 16px;">
+        {error}
+    </div>
+    {/if}
+
     {#include fragments/selectFileForm.html /}
 </div>
 {/}

@@ -28,9 +28,9 @@
         </summary>
         <div style="margin-left: 20px; display: flex; gap: 4px; padding: 2px 0;">
             {#if entry.isDir}
-            <button class="button is-small is-link" 
-                    hx-get="/setup/browse?path={entry.path}" 
-                    hx-target="next .tree-children" 
+            <button class="button is-small is-link"
+                    hx-get="/setup/browse?path={entry.path}"
+                    hx-target="closest details .tree-children"
                     hx-swap="innerHTML"
                     style="padding: 2px 8px;">
                 Expand
@@ -39,7 +39,7 @@
             <button class="button is-small is-success" 
                     data-path="{entry.path}"
                     hx-post="/setup/select-storage"
-                    hx-vals='js:{path: event.currentTarget.dataset.path}'
+                    hx-vals='js:\{path: event.currentTarget.dataset.path}'
                     hx-target="#storagePathInput"
                     hx-swap="outerHTML"
                     hx-on::after-request="document.getElementById('storageModal').classList.remove('is-active')">

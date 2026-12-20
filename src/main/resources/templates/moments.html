@@ -1,0 +1,105 @@
+{#include base.html}
+{#pageTitle}Moment Explorer - {job.originalFilename}{/}
+
+{#content}
+<nav class="breadcrumb" aria-label="breadcrumbs">
+    <ul>
+        <li><a href="/">Home</a></li>
+        <li><a href="/job/{job.id}">{job.originalFilename}</a></li>
+        <li class="is-active"><a href="#">Moment Explorer</a></li>
+    </ul>
+</nav>
+
+<div class="level">
+    <div class="level-left">
+        <div>
+            <h1 class="title">Moment Explorer</h1>
+            <p class="subtitle">Scored highlights &middot; {filteredCount} of {totalCount} shown &middot; {selectedCount} selected</p>
+        </div>
+    </div>
+    <div class="level-right">
+        <div class="buttons">
+            <a class="button is-light" href="/job/{job.id}">Job Detail</a>
+            <a class="button is-light" href="/job/{job.id}/timeline">Timeline</a>
+            <a class="button is-link" href="/job/{job.id}/suggestions">Clip Selection</a>
+        </div>
+    </div>
+</div>
+
+<div class="box">
+    <form method="GET" action="/job/{job.id}/moments">
+        <div class="columns is-multiline is-variable is-3">
+            <div class="column is-2">
+                <label class="label is-small" for="filter-min-score">Min score</label>
+                <div class="control">
+                    <input class="input is-small" id="filter-min-score" type="number" name="minScore"
+                           min="0" max="100" value="{minScore}">
+                </div>
+            </div>
+            <div class="column is-2">
+                <label class="label is-small" for="filter-status">Status</label>
+                <div class="select is-small is-fullwidth">
+                    <select id="filter-status" name="status">
+                        <option value="all" {#if statusFilter == 'all'}selected{/if}>All</option>
+                        <option value="selected" {#if statusFilter == 'selected'}selected{/if}>Selected</option>
+                        <option value="unselected" {#if statusFilter == 'unselected'}selected{/if}>Not selected</option>
+                        <option value="locked" {#if statusFilter == 'locked'}selected{/if}>Locked</option>
+                    </select>
+                </div>
+            </div>
+            <div class="column is-2">
+                <label class="label is-small" for="filter-signal">Signal</label>
+                <div class="select is-small is-fullwidth">
+                    <select id="filter-signal" name="signal">
+                        <option value="" {#if signalFilter == ''}selected{/if}>Any signal</option>
+                        {#for opt in signalOptions}
+                        <option value="{opt.key}" {#if signalFilter == opt.key}selected{/if}>{opt.label}</option>
+                        {/for}
+                    </select>
+                </div>
+            </div>
+            <div class="column is-3">
+                <label class="label is-small" for="filter-q">Search</label>
+                <div class="control">
+                    <input class="input is-small" id="filter-q" type="text" name="q" value="{q}"
+                           placeholder="Title, reason or transcript...">
+                </div>
+            </div>
+            <div class="column is-2">
+                <label class="label is-small" for="filter-sort">Sort</label>
+                <div class="select is-small is-fullwidth">
+                    <select id="filter-sort" name="sort">
+                        <option value="score" {#if sort == 'score'}selected{/if}>Score</option>
+                        <option value="confidence" {#if sort == 'confidence'}selected{/if}>Confidence</option>
+                        <option value="start" {#if sort == 'start'}selected{/if}>Start time</option>
+                        <option value="end" {#if sort == 'end'}selected{/if}>End time</option>
+                    </select>
+                </div>
+            </div>
+            <div class="column is-1" style="display: flex; align-items: flex-end;">
+                <button class="button is-primary is-small is-fullwidth" type="submit">Filter</button>
+            </div>
+        </div>
+        <div class="mt-2">
+            <a class="is-size-7" href="/job/{job.id}/moments">Reset filters</a>
+        </div>
+    </form>
+</div>
+
+{#if moments.isEmpty()}
+<div class="notification is-info has-text-centered">
+    {#if totalCount == 0}
+    No highlights have been scored for this job yet. Run AI analysis from the job page to generate scored moments.
+    {#else}
+    No highlights match the current filters.
+    {/if}
+</div>
+{#else}
+<div id="moment-list">
+    {#for m in moments}
+    {#include fragments/momentRow.html /}
+    {/for}
+</div>
+{/if}
+{/}
+{/include}

@@ -14,3 +14,16 @@
         </button>
     </form>
 </div>
+
+<script>
+window.selectVideoFile = function(path, name) {
+    var pathEl = document.getElementById('selected-file-path');
+    var nameEl = document.getElementById('selected-file-name');
+    var infoEl = document.getElementById('selected-file-info');
+    var btnEl = document.getElementById('use-file-btn');
+    if (pathEl) pathEl.value = path || '';
+    if (nameEl) nameEl.textContent = name || '';
+    if (infoEl) infoEl.style.display = 'block';
+    if (btnEl) btnEl.disabled = !path;
+};
+</script>

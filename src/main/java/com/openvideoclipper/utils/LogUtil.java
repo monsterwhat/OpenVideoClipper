@@ -13,12 +13,21 @@ public class LogUtil {
         System.out.println(LocalDateTime.now().format(FMT) + " " + msg);
     }
 
+    public static void warn(String msg) {
+        System.out.println(LocalDateTime.now().format(FMT) + " WARN: " + msg);
+    }
+
+    public static void warn(String msg, Throwable t) {
+        System.out.println(LocalDateTime.now().format(FMT) + " WARN: " + msg);
+        if (t != null) t.printStackTrace(System.out);
+    }
+
     public static void error(String msg) {
         System.err.println(LocalDateTime.now().format(FMT) + " ERROR: " + msg);
     }
 
     public static void error(String msg, Throwable t) {
         System.err.println(LocalDateTime.now().format(FMT) + " ERROR: " + msg);
-        t.printStackTrace(System.err);
+        if (t != null) t.printStackTrace(System.err);
     }
 }

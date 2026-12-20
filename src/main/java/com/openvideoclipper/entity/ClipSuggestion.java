@@ -35,6 +35,13 @@ public class ClipSuggestion {
     @Column(nullable = false)
     private Boolean isLocked = false;
 
+    /** Composite moment score in [0,1] computed from LLM confidence + analysis signals. */
+    private Double momentScore;
+
+    /** JSON object of signal key -> contribution, produced by MomentScoringService. */
+    @Column(columnDefinition = "TEXT")
+    private String scoreBreakdown;
+
     public UUID getId() { return id; }
     public void setId(UUID id) { this.id = id; }
 
@@ -65,6 +72,16 @@ public class ClipSuggestion {
 
     public Boolean getIsLocked() { return isLocked; }
     public void setIsLocked(Boolean isLocked) { this.isLocked = isLocked; }
+
+    public Double getMomentScore() { return momentScore; }
+    public void setMomentScore(Double momentScore) { this.momentScore = momentScore; }
+
+    public int getMomentScorePercent() {
+        return momentScore != null ? (int) Math.round(momentScore * 100) : getConfidencePercent();
+    }
+
+    public String getScoreBreakdown() { return scoreBreakdown; }
+    public void setScoreBreakdown(String scoreBreakdown) { this.scoreBreakdown = scoreBreakdown; }
 
     public String getFormattedStart() {
         return formatTime(startTimeSeconds);

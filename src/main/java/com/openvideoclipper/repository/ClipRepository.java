@@ -10,6 +10,7 @@ import java.util.UUID;
 public class ClipRepository implements PanacheRepositoryBase<Clip, UUID> {
 
     public List<Clip> findByJobId(UUID jobId) {
-        return list("job.id = ?1 ORDER BY createdAt", jobId);
+        return find("SELECT c FROM Clip c JOIN FETCH c.suggestion WHERE c.job.id = ?1 ORDER BY c.createdAt", jobId)
+            .list();
     }
 }

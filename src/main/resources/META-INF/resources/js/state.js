@@ -122,4 +122,5 @@ const OVCState = {
 };
 
 OVCState.load();
+window.OVCState = OVCState;
 window.addEventListener('beforeunload', function() { OVCState.save(); });

@@ -31,30 +31,241 @@
 
 
                 <div class="field">
-                    <label class="label">Ollama URL</label>
-                    <div class="control has-icons-right">
-                        <input class="input" type="text" name="ollamaUrl"
-                                value="{config.ollamaUrl}" placeholder="http://localhost:11434" id="ollamaUrlInput">
-                                <button class="button is-small is-info" type="button"
-                                        hx-post="/setup/test-ollama"
-                                        hx-vals='js:\{ollamaUrl: document.getElementById("ollamaUrlInput").value}'
-                                        hx-target="#ollamaModelSelect"
-                                        hx-swap="innerHTML">
-                                    Test &amp; Load Models
-                                </button>
+                    <label class="label" for="llmProviderSelect">LLM Provider</label>
+                    <div class="control">
+                        <div class="select is-fullwidth">
+                            <select name="llmProvider" id="llmProviderSelect">
+                                <option value="ollama" {#if config.llmProvider == 'ollama'}selected{/if}>Ollama (native API)</option>
+                                <option value="bionic" {#if config.llmProvider == 'bionic'}selected{/if}>Bionic (OpenAI-compatible API)</option>
+                            </select>
+                        </div>
+                    </div>
+                </div>
+
+                <div id="ollama-llm-fields" class="ollama-llm-fields" style="display: {#if config.llmProvider == 'bionic'}none{#else}block{/if};">
+                    <div class="field">
+                        <label class="label">Ollama URL</label>
+                        <div class="control has-icons-right">
+                            <input class="input" type="text" name="ollamaUrl"
+                                    value="{config.ollamaUrl}" placeholder="http://localhost:11434" id="ollamaUrlInput">
+                            <button class="button is-small is-info" type="button"
+                                    hx-post="/setup/test-models"
+                                    hx-vals='js:\{provider: "ollama", ollamaUrl: document.getElementById("ollamaUrlInput").value, selectedModel: document.getElementById("ollamaAnalysisModelSelect").value}'
+                                    hx-target="#ollamaAnalysisModelSelect"
+                                    hx-swap="innerHTML">
+                                Test &amp; Load Models
+                            </button>
+                        </div>
+                    </div>
+                    <input type="hidden" name="ollamaModel" value="{config.ollamaModel}">
+
+                    <div class="field">
+                        <label class="label">Analysis Model (Ollama)</label>
+                        <div class="control">
+                            <div class="select is-fullwidth">
+                                <select name="analysisModel" id="ollamaAnalysisModelSelect">
+                                    <option value="{config.analysisModel}" selected>{config.analysisModel}</option>
+                                    {#for m in ollamaModels}
+                                    {#if m != config.analysisModel}
+                                    <option value="{m}">{m}</option>
+                                    {/if}
+                                    {/for}
+                                    <option value="">-- Test connection to load models --</option>
+                                </select>
+                            </div>
+                        </div>
+                        <p class="help">Ollama model used for highlight extraction and transcript analysis (e.g. qwen2.5, llama3.1).</p>
+                    </div>
+
+                    <div class="field">
+                        <label class="label">Refinement Model (Ollama)</label>
+                        <div class="control">
+                            <div class="select is-fullwidth">
+                                <select name="refinementModel" id="refinementModelSelect">
+                                    <option value="" {#if config.refinementModel == ''}selected{/if}>(Use analysis model)</option>
+                                    {#if config.refinementModel != ''}
+                                    <option value="{config.refinementModel}" selected>{config.refinementModel}</option>
+                                    {/if}
+                                    {#for m in ollamaModels}
+                                    {#if m != config.refinementModel}
+                                    <option value="{m}">{m}</option>
+                                    {/if}
+                                    {/for}
+                                </select>
+                            </div>
+                        </div>
+                        <p class="help">Optional separate Ollama model for refinement. Leave empty to use the analysis model.</p>
+                    </div>
+
+                    <div class="field">
+                        <label class="label">Vision Model (Ollama)</label>
+                        <div class="control">
+                            <div class="select is-fullwidth">
+                                <select name="visionModel" id="visionModelSelect">
+                                    <option value="{config.visionModel}" selected>{config.visionModel}</option>
+                                    {#for m in ollamaModels}
+                                    {#if m != config.visionModel}
+                                    <option value="{m}">{m}</option>
+                                    {/if}
+                                    {/for}
+                                    <option value="">-- Test connection to load models --</option>
+                                </select>
+                            </div>
+                        </div>
+                        <p class="help">Ollama multimodal model used for frame analysis (e.g. gemma4:12b, llava). Must support image input.</p>
+                    </div>
+                </div>
+
+                <div id="bionic-llm-fields" class="bionic-llm-fields" style="display: {#if config.llmProvider == 'bionic'}block{#else}none{/if};">
+                    <div class="field">
+                        <label class="label">Bionic Base URL</label>
+                        <div class="control has-icons-right">
+                            <input class="input" type="text" name="bionicUrl"
+                                   value="{config.bionicUrl}" placeholder="http://localhost:1234/v1" id="bionicUrlInput">
+                            <button class="button is-small is-info" type="button"
+                                    hx-post="/setup/test-models"
+                                    hx-vals='js:\{provider: "bionic", bionicUrl: document.getElementById("bionicUrlInput").value, bionicApiKey: document.getElementById("bionicApiKeyInput").value, selectedModel: document.getElementById("bionicAnalysisModelSelect").value}'
+                                    hx-target="#bionicAnalysisModelSelect"
+                                    hx-swap="innerHTML">
+                                Test &amp; Load Models
+                            </button>
+                        </div>
+                        <p class="help">OpenAI-compatible endpoint base URL including <code>/v1</code>. Model pickers load from <code>GET /models</code>.</p>
+                    </div>
+
+                    <div class="field">
+                        <label class="label">Bionic API Key <span class="has-text-grey-light">(optional)</span></label>
+                        <div class="control">
+                            <input class="input" type="password" name="bionicApiKey"
+                                   value="{config.bionicApiKey}" placeholder="Optional — sent as Bearer token" id="bionicApiKeyInput"
+                                   autocomplete="new-password">
+                        </div>
+                    </div>
+
+                    <div class="field">
+                        <label class="label">Analysis Model (Bionic)</label>
+                        <div class="control">
+                            <div class="select is-fullwidth">
+                                <select name="bionicAnalysisModel" id="bionicAnalysisModelSelect">
+                                    {#if config.bionicAnalysisModel != ''}
+                                    <option value="{config.bionicAnalysisModel}" selected>{config.bionicAnalysisModel}</option>
+                                    {/if}
+                                    {#if !bionicAnalysisModels.isEmpty()}
+                                    <optgroup label="Available on Bionic">
+                                        {#for m in bionicAnalysisModels}
+                                        {#if m != config.bionicAnalysisModel}
+                                        <option value="{m}">{m}</option>
+                                        {/if}
+                                        {/for}
+                                    </optgroup>
+                                    {#else}
+                                    <optgroup label="Suggested Bionic text models">
+                                        {#for m in bionicAnalysisSuggestions}
+                                        {#if m != config.bionicAnalysisModel}
+                                        <option value="{m}">{m}</option>
+                                        {/if}
+                                        {/for}
+                                    </optgroup>
+                                    {/if}
+                                    <option value="">-- Test connection to load models --</option>
+                                </select>
+                            </div>
+                        </div>
+                        <p class="help">Bionic-served text model used for highlight extraction and transcript analysis. Suggested models: qwen2.5-7b-instruct, qwen3-8b, llama-3.1-8b-instruct.</p>
+                    </div>
+
+                    <div class="field">
+                        <label class="label">Refinement Model (Bionic)</label>
+                        <div class="control">
+                            <div class="select is-fullwidth">
+                                <select name="bionicRefinementModel" id="bionicRefinementModelSelect">
+                                    <option value="" {#if config.bionicRefinementModel == ''}selected{/if}>(Use analysis model)</option>
+                                    {#if config.bionicRefinementModel != ''}
+                                    <option value="{config.bionicRefinementModel}" selected>{config.bionicRefinementModel}</option>
+                                    {/if}
+                                    {#if !bionicRefinementModels.isEmpty()}
+                                    <optgroup label="Available on Bionic">
+                                        {#for m in bionicRefinementModels}
+                                        {#if m != config.bionicRefinementModel}
+                                        <option value="{m}">{m}</option>
+                                        {/if}
+                                        {/for}
+                                    </optgroup>
+                                    {#else}
+                                    <optgroup label="Suggested Bionic text models">
+                                        {#for m in bionicRefinementSuggestions}
+                                        {#if m != config.bionicRefinementModel}
+                                        <option value="{m}">{m}</option>
+                                        {/if}
+                                        {/for}
+                                    </optgroup>
+                                    {/if}
+                                </select>
+                            </div>
+                        </div>
+                        <p class="help">Optional separate Bionic model for refinement. Leave empty to use the analysis model.</p>
+                    </div>
+
+                    <div class="field">
+                        <label class="label">Vision Model (Bionic)</label>
+                        <div class="control">
+                            <div class="select is-fullwidth">
+                                <select name="bionicVisionModel" id="bionicVisionModelSelect">
+                                    {#if config.bionicVisionModel != ''}
+                                    <option value="{config.bionicVisionModel}" selected>{config.bionicVisionModel}</option>
+                                    {/if}
+                                    {#if !bionicVisionModels.isEmpty()}
+                                    <optgroup label="Available on Bionic">
+                                        {#for m in bionicVisionModels}
+                                        {#if m != config.bionicVisionModel}
+                                        <option value="{m}">{m}</option>
+                                        {/if}
+                                        {/for}
+                                    </optgroup>
+                                    {#else}
+                                    <optgroup label="Suggested Bionic multimodal models">
+                                        {#for m in bionicVisionSuggestions}
+                                        {#if m != config.bionicVisionModel}
+                                        <option value="{m}">{m}</option>
+                                        {/if}
+                                        {/for}
+                                    </optgroup>
+                                    {/if}
+                                </select>
+                            </div>
+                        </div>
+                        <p class="help">Bionic-served multimodal model used for frame analysis. Suggested models: qwen2.5-vl-7b-instruct, qwen3-vl-8b-instruct, gemma-3-12b-it. Must support image input.</p>
                     </div>
                 </div>
 
                 <div class="field">
-                    <label class="label">Ollama Model</label>
-                    <div class="control">
-                        <div class="select is-fullwidth">
-                            <select name="ollamaModel" id="ollamaModelSelect">
-                                <option value="{config.ollamaModel}" selected>{config.ollamaModel}</option>
-                                <option value="">-- Test connection to load available models --</option>
-                            </select>
+                    <label class="label">Audio Event Analysis <span class="has-text-grey-light">(optional, AST AudioSet)</span></label>
+                    <label class="checkbox">
+                        <input type="checkbox" name="audioEventsEnabled" value="true" {#if config.audioEventsEnabled}checked{/if}>
+                        Enable audio event analysis (laughter, clapping, cheering, applause, music, etc.)
+                    </label>
+                    <div class="control" style="margin-top: 8px;">
+                        <input class="input is-family-monospace" type="text" name="audioEventsModel"
+                               value="{config.audioEventsModel}" placeholder="MIT/ast-finetuned-audioset-10-10-0.4593">
+                    </div>
+                    <div class="columns is-variable is-3" style="margin-top: 8px;">
+                        <div class="column">
+                            <input class="input is-small" type="number" name="audioEventsThreshold"
+                                   value="{config.audioEventsThreshold}" min="0.05" max="0.95" step="0.05" aria-label="Audio event confidence threshold">
+                            <p class="help">Confidence threshold (default 0.35)</p>
+                        </div>
+                        <div class="column">
+                            <input class="input is-small" type="number" name="audioEventsMinDuration"
+                                   value="{config.audioEventsMinDuration}" min="0" max="60" step="0.5" aria-label="Minimum audio event duration">
+                            <p class="help">Min duration seconds (default 1.0)</p>
+                        </div>
+                        <div class="column">
+                            <input class="input is-small" type="number" name="audioEventsMergeGap"
+                                   value="{config.audioEventsMergeGap}" min="0" max="10" step="0.1" aria-label="Audio event merge gap">
+                            <p class="help">Merge gap seconds (default 0.5)</p>
                         </div>
                     </div>
+                    <p class="help">Opt-in. Model (~350MB) downloads on first use via transformers; requires torch, transformers, soundfile, numpy.</p>
                 </div>
 
                 <div class="field">
@@ -123,8 +334,57 @@ function closeStorageModal() {
 }
 
 function loadTree(path) {
-    htmx.ajax('GET', '/setup/browse?path=' + encodeURIComponent(path), {target: '#storageTree', swap: 'innerHTML'});
+    htmx.ajax('GET', '/setup/browse?path=' + encodeURIComponent(path), \{target: '#storageTree', swap: 'innerHTML'\});
 }
+
+function syncModelSelect(srcId, dstId, allowUseAnalysis, fallbackCurrent) {
+    var src = document.getElementById(srcId);
+    var dst = document.getElementById(dstId);
+    if (!src || !dst) return;
+    var selected = dst.value || fallbackCurrent || '';
+    dst.innerHTML = '';
+    if (allowUseAnalysis) {
+        dst.appendChild(new Option('(Use analysis model)', '', false, selected === ''));
+    }
+    var found = !selected;
+    for (var i = 0; i < src.options.length; i++) {
+        var opt = src.options[i];
+        if (!opt.value) continue;
+        var isSel = opt.value === selected;
+        if (isSel) found = true;
+        dst.appendChild(new Option(opt.value, opt.value, false, isSel));
+    }
+    if (!found && selected) {
+        dst.appendChild(new Option(selected, selected, true, true));
+    }
+}
+document.body?.addEventListener('htmx:afterSwap', function(ev) {
+    var targetId = ev.detail.target && ev.detail.target.id;
+    if (targetId === 'ollamaAnalysisModelSelect') {
+        syncModelSelect('ollamaAnalysisModelSelect', 'refinementModelSelect', true, null);
+        syncModelSelect('ollamaAnalysisModelSelect', 'visionModelSelect', false, '{config.visionModel}');
+    } else if (targetId === 'bionicAnalysisModelSelect') {
+        syncModelSelect('bionicAnalysisModelSelect', 'bionicRefinementModelSelect', true, null);
+        syncModelSelect('bionicAnalysisModelSelect', 'bionicVisionModelSelect', false, '{config.bionicVisionModel}');
+    }
+});
+
+(function() {
+    function updateLlmProviderFields() {
+        var sel = document.getElementById('llmProviderSelect');
+        if (!sel) return;
+        var isBionic = sel.value === 'bionic';
+        document.querySelectorAll('.ollama-llm-fields').forEach(function(el) {
+            el.style.display = isBionic ? 'none' : '';
+        });
+        document.querySelectorAll('.bionic-llm-fields').forEach(function(el) {
+            el.style.display = isBionic ? '' : 'none';
+        });
+    }
+    var sel = document.getElementById('llmProviderSelect');
+    if (sel) sel.addEventListener('change', updateLlmProviderFields);
+    updateLlmProviderFields();
+})();
 
 document.addEventListener('keydown', function(e) {
     const modal = document.getElementById('storageModal');

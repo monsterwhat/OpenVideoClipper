@@ -1,5 +1,6 @@
 package com.openvideoclipper.service;
 
+import static com.openvideoclipper.utils.LogUtil.warn;
 import jakarta.enterprise.context.ApplicationScoped;
 import java.io.IOException;
 import java.nio.file.*;
@@ -57,6 +58,7 @@ public class StorageBrowseService {
                     .collect(Collectors.toList());
             }
         } catch (IOException | SecurityException e) {
+            warn("[StorageBrowseService] Could not browse '" + pathStr + "': " + e.getMessage());
             return Collections.emptyList();
         }
     }
@@ -106,6 +108,7 @@ public class StorageBrowseService {
                     .collect(Collectors.toList());
             }
         } catch (IOException | SecurityException e) {
+            warn("[StorageBrowseService] Could not browse files in '" + pathStr + "': " + e.getMessage());
             return Collections.emptyList();
         }
     }

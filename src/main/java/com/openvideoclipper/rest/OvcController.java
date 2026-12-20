@@ -1,9 +1,12 @@
 package com.openvideoclipper.rest;
 
+import com.openvideoclipper.config.BionicModelSuggestions;
 import com.openvideoclipper.config.OvcConfig;
 import com.openvideoclipper.entity.*;
 import com.openvideoclipper.processing.JobExecutionManager;
+import com.openvideoclipper.repository.AnalysisEventRepository;
 import com.openvideoclipper.repository.ClipRepository;
+import com.openvideoclipper.repository.SceneBoundaryRepository;
 import com.openvideoclipper.repository.TranscriptionChunkRepository;
 import com.openvideoclipper.service.*;
 import com.openvideoclipper.service.transcription.TranscriptionProvider.WordTimestamp;
@@ -23,6 +26,7 @@ import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.QueryParam;
+import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.StreamingOutput;
@@ -33,11 +37,16 @@ import java.io.BufferedWriter;
 import java.io.InputStream;
 import java.io.IOException;
 import java.io.OutputStreamWriter;
+import java.net.URI;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.util.*;
 import java.util.UUID;
+import static com.openvideoclipper.utils.LogUtil.info;
+import static com.openvideoclipper.utils.LogUtil.warn;
+import static com.openvideoclipper.utils.LogUtil.error;
 
 @Path("/")
 @Produces(MediaType.TEXT_HTML)
@@ -127,13 +136,38 @@ public class OvcController {
     Template browseFilesFragment;
 
     @Inject
+    @Location("timeline.html")
+    Template timeline;
+
+    @Inject
+    @Location("moments.html")
+    Template moments;
+
+    @Inject
+    @Location("fragments/momentRow.html")
+    Template fragmentsMomentRow;
+
+    @Inject
+    @Location("notFound.html")
+    Template notFoundTemplate;
+
+    @Inject
     ClipRepository clipRepo;
 
     @Inject
     TranscriptionChunkRepository chunkRepo;
 
     @Inject
-    OllamaModelService ollamaModelService;
+    SceneBoundaryRepository sceneRepo;
+
+    @Inject
+    AnalysisEventRepository analysisEventRepo;
+
+    @Inject
+    MomentScoringService momentScoringService;
+
+    @Inject
+    LlmModelService llmModelService;
 
     @Inject
     SettingsService settingsService;
@@ -146,11 +180,11 @@ public class OvcController {
     @GET
     public String home() {
         if (!setupService.isConfigured()) {
-            return setup
+            return withLlmModelData(setup
                 .data("pageTitle", "Clippy - Setup")
                 .data("config", config)
                 .data("providerOptions", transcriptionService.getAllProviders())
-                .data("prereqs", prereqService.checkAll())
+                .data("prereqs", prereqService.checkAll()))
                 .render();
         }
         return index
@@ -162,12 +196,27 @@ public class OvcController {
     @GET
     @Path("setup")
     public String setupPage() {
-        return setup
+        return withLlmModelData(setup
             .data("pageTitle", "Clippy - Setup")
             .data("config", config)
             .data("providerOptions", transcriptionService.getAllProviders())
-            .data("prereqs", prereqService.checkAll())
+            .data("prereqs", prereqService.checkAll()))
             .render();
+    }
+
+    private TemplateInstance withLlmModelData(TemplateInstance instance) {
+        boolean bionic = config.isBionicProvider();
+        List<String> ollamaModels = bionic ? List.of() : settingsService.fetchOllamaModels();
+        List<String> bionicModels = bionic ? settingsService.fetchBionicModels() : List.of();
+        return instance
+            .data("ollamaModels", ollamaModels)
+            .data("bionicModels", bionicModels)
+            .data("bionicAnalysisModels", BionicModelSuggestions.orderModels(bionicModels, BionicModelSuggestions.ANALYSIS))
+            .data("bionicRefinementModels", BionicModelSuggestions.orderModels(bionicModels, BionicModelSuggestions.REFINEMENT))
+            .data("bionicVisionModels", BionicModelSuggestions.orderModels(bionicModels, BionicModelSuggestions.VISION))
+            .data("bionicAnalysisSuggestions", BionicModelSuggestions.ANALYSIS)
+            .data("bionicRefinementSuggestions", BionicModelSuggestions.REFINEMENT)
+            .data("bionicVisionSuggestions", BionicModelSuggestions.VISION);
     }
 
     @POST
@@ -175,8 +224,23 @@ public class OvcController {
     @Consumes(MediaType.APPLICATION_FORM_URLENCODED)
     public Response saveSetup(
         @FormParam("storagePath") String storagePath,
+        @FormParam("llmProvider") String llmProvider,
         @FormParam("ollamaUrl") String ollamaUrl,
         @FormParam("ollamaModel") String ollamaModel,
+        @FormParam("analysisModel") String analysisModel,
+        @FormParam("refinementModel") String refinementModel,
+        @FormParam("visionModel") String visionModel,
+        @FormParam("bionicUrl") String bionicUrl,
+        @FormParam("bionicApiKey") String bionicApiKey,
+        @FormParam("bionicModel") String bionicModel,
+        @FormParam("bionicAnalysisModel") String bionicAnalysisModel,
+        @FormParam("bionicRefinementModel") String bionicRefinementModel,
+        @FormParam("bionicVisionModel") String bionicVisionModel,
+        @FormParam("audioEventsEnabled") String audioEventsEnabled,
+        @FormParam("audioEventsModel") String audioEventsModel,
+        @FormParam("audioEventsThreshold") String audioEventsThreshold,
+        @FormParam("audioEventsMinDuration") String audioEventsMinDuration,
+        @FormParam("audioEventsMergeGap") String audioEventsMergeGap,
         @FormParam("provider") String provider
     ) {
         if (storagePath == null || storagePath.isBlank()) {
@@ -186,9 +250,27 @@ public class OvcController {
             storagePath,
             ollamaUrl != null && !ollamaUrl.isBlank() ? ollamaUrl : "http://localhost:11434",
             ollamaModel != null && !ollamaModel.isBlank() ? ollamaModel : "qwen2.5",
-            provider != null && !provider.isBlank() ? provider : "parakeet"
+            provider != null && !provider.isBlank() ? provider : "parakeet",
+            llmProvider != null && !llmProvider.isBlank() ? llmProvider : config.getLlmProvider(),
+            bionicUrl != null && !bionicUrl.isBlank() ? bionicUrl : config.getBionicUrl(),
+            bionicApiKey != null ? bionicApiKey : config.getBionicApiKey(),
+            bionicModel != null ? bionicModel : config.getBionicModel(),
+            analysisModel != null && !analysisModel.isBlank() ? analysisModel : config.getAnalysisModel(),
+            refinementModel != null ? refinementModel : config.getRefinementModel(),
+            visionModel != null && !visionModel.isBlank() ? visionModel : config.getVisionModel(),
+            bionicAnalysisModel != null && !bionicAnalysisModel.isBlank()
+                ? bionicAnalysisModel : config.getBionicAnalysisModel(),
+            bionicRefinementModel != null ? bionicRefinementModel : config.getBionicRefinementModel(),
+            bionicVisionModel != null && !bionicVisionModel.isBlank()
+                ? bionicVisionModel : config.getBionicVisionModel(),
+            Boolean.parseBoolean(audioEventsEnabled),
+            audioEventsModel != null && !audioEventsModel.isBlank()
+                ? audioEventsModel : config.getAudioEventsModel(),
+            parseOrDefault(audioEventsThreshold, config.getAudioEventsThreshold()),
+            parseOrDefault(audioEventsMinDuration, config.getAudioEventsMinDuration()),
+            parseOrDefault(audioEventsMergeGap, config.getAudioEventsMergeGap())
         );
-        return Response.seeOther(java.net.URI.create("/")).build();
+        return Response.seeOther(URI.create("/")).build();
     }
 
     @GET
@@ -200,6 +282,7 @@ public class OvcController {
             case "torch" -> prereqService.checkTorch();
             case "transformers" -> prereqService.checkTransformers();
             case "soundfile" -> prereqService.checkSoundfile();
+            case "audio-events" -> prereqService.checkAudioEvents();
             default -> new PrerequisiteService.Prerequisite(id, id, false, null, "Unknown");
         };
         return fragmentsPrereqCheck
@@ -208,19 +291,49 @@ public class OvcController {
     }
 
     @POST
+    @Path("setup/test-models")
+    @Consumes(MediaType.APPLICATION_FORM_URLENCODED)
+    @Produces(MediaType.TEXT_HTML)
+    public String testModels(
+            @FormParam("provider") String provider,
+            @FormParam("ollamaUrl") String ollamaUrl,
+            @FormParam("bionicUrl") String bionicUrl,
+            @FormParam("bionicApiKey") String bionicApiKey,
+            @FormParam("selectedModel") String selectedModel) {
+        String normalized = OvcConfig.normalizeLlmProvider(provider);
+        String url = "bionic".equals(normalized) ? bionicUrl : ollamaUrl;
+        String key = "bionic".equals(normalized) ? bionicApiKey : null;
+        return buildModelOptions(normalized, url, key, selectedModel);
+    }
+
+    /** Backwards-compatible alias for the old Ollama-only endpoint. */
+    @POST
     @Path("setup/test-ollama")
     @Consumes(MediaType.APPLICATION_FORM_URLENCODED)
     @Produces(MediaType.TEXT_HTML)
     public String testOllama(@FormParam("ollamaUrl") String ollamaUrl) {
-        List<String> models = ollamaModelService.fetchModels(ollamaUrl);
-        StringBuilder sb = new StringBuilder("<option value=\"\">-- Select model --</option>");
-        for (String m : models) {
-            sb.append("<option value=\"").append(m).append("\" ")
-              .append(m.equals(config.getOllamaModel()) ? "selected " : "")
-              .append(">").append(m).append("</option>");
-        }
+        return buildModelOptions("ollama", ollamaUrl, null, null);
+    }
+
+    private String buildModelOptions(String provider, String url, String apiKey, String selectedModel) {
+        String normalized = OvcConfig.normalizeLlmProvider(provider);
+        List<String> models = llmModelService.fetchModels(normalized, url, apiKey);
         if (models.isEmpty()) {
             return "<option value=\"\" disabled>No models found - check URL</option>";
+        }
+        if ("bionic".equals(normalized)) {
+            models = BionicModelSuggestions.orderModels(models, BionicModelSuggestions.ANALYSIS);
+        }
+        String preferred = selectedModel;
+        if (preferred == null || preferred.isBlank()) {
+            preferred = "bionic".equals(normalized) ? config.getBionicAnalysisModel() : config.getOllamaModel();
+        }
+        StringBuilder sb = new StringBuilder("<option value=\"\">-- Select model --</option>");
+        for (String m : models) {
+            String escaped = escapeHtml(m);
+            sb.append("<option value=\"").append(escaped).append("\" ")
+              .append(m.equals(preferred) ? "selected " : "")
+              .append(">").append(escaped).append("</option>");
         }
         return sb.toString();
     }
@@ -231,14 +344,7 @@ public class OvcController {
     public String browseStorage(
             @QueryParam("path") String path,
             @QueryParam("currentPath") String currentPath) {
-        
-        String resolvedPath = path;
-        if ("..".equals(path) && currentPath != null) {
-            resolvedPath = Paths.get(currentPath).getParent().toString();
-        } else if ("~".equals(path)) {
-            resolvedPath = System.getProperty("user.home");
-        }
-
+        String resolvedPath = resolveBrowsePath(path, currentPath, config.getStoragePath().toString());
         List<DirEntry> entries = storageBrowseService.browse(resolvedPath);
         return storageTreeFragment
             .data("entries", entries)
@@ -246,28 +352,59 @@ public class OvcController {
             .render();
     }
 
+    private String resolveBrowsePath(String path, String currentPath, String fallback) {
+        if (path == null || path.isBlank()) {
+            return fallback;
+        }
+        if ("~".equals(path)) {
+            return System.getProperty("user.home", fallback);
+        }
+        if ("..".equals(path)) {
+            if (currentPath == null || currentPath.isBlank()) {
+                return fallback;
+            }
+            java.nio.file.Path parent = null;
+            try {
+                parent = Paths.get(currentPath).toAbsolutePath().normalize().getParent();
+            } catch (Exception e) {
+                warn("[OvcController] Invalid currentPath for browsing: " + currentPath + " - " + e.getMessage());
+            }
+            return parent != null ? parent.toString() : currentPath;
+        }
+        return path;
+    }
+
     @POST
     @Path("setup/select-storage")
     @Consumes(MediaType.APPLICATION_FORM_URLENCODED)
     @Produces(MediaType.TEXT_HTML)
     public String selectStorage(@FormParam("path") String path) {
-        java.nio.file.Path p = Paths.get(path).toAbsolutePath().normalize();
+        if (path == null || path.isBlank()) {
+            return "<input class=\"input is-danger\" type=\"text\" name=\"storagePath\" value=\"Access denied\" readonly>";
+        }
+        java.nio.file.Path p;
+        try {
+            p = Paths.get(path).toAbsolutePath().normalize();
+        } catch (Exception e) {
+            warn("[OvcController] Invalid storage path supplied: " + path + " - " + e.getMessage());
+            return "<input class=\"input is-danger\" type=\"text\" name=\"storagePath\" value=\"Invalid path\" readonly>";
+        }
         if (!storageBrowseService.isAllowed(p)) {
             return "<input class=\"input is-danger\" type=\"text\" name=\"storagePath\" value=\"Access denied\" readonly>";
         }
-        return "<input class=\"input\" type=\"text\" name=\"storagePath\" value=\"" + p + "\" id=\"storagePathInput\" readonly>";
+        return "<input class=\"input\" type=\"text\" name=\"storagePath\" value=\"" + escapeHtml(p.toString()) + "\" id=\"storagePathInput\" readonly>";
     }
 
     // ─── Settings ─────────────────────────────────────────
 
     @GET
     @Path("settings")
-    public String settingsPage() {
-        return settingsTemplate
+    public String settingsPage(@QueryParam("saved") String saved) {
+        return withLlmModelData(settingsTemplate
             .data("pageTitle", "Settings")
             .data("config", config)
-            .data("providerOptions", settingsService.getAllTranscriptionProviders())
-            .data("ollamaModels", settingsService.fetchOllamaModels())
+            .data("saved", saved != null && !saved.isBlank())
+            .data("providerOptions", settingsService.getAllTranscriptionProviders()))
             .render();
     }
 
@@ -275,6 +412,13 @@ public class OvcController {
     @Path("settings")
     @Consumes(MediaType.APPLICATION_FORM_URLENCODED)
     public Response saveSettings(
+            @FormParam("llmProvider") String llmProvider,
+            @FormParam("bionicUrl") String bionicUrl,
+            @FormParam("bionicApiKey") String bionicApiKey,
+            @FormParam("bionicModel") String bionicModel,
+            @FormParam("bionicAnalysisModel") String bionicAnalysisModel,
+            @FormParam("bionicRefinementModel") String bionicRefinementModel,
+            @FormParam("bionicVisionModel") String bionicVisionModel,
             @FormParam("ollamaUrl") String ollamaUrl,
             @FormParam("ollamaModel") String ollamaModel,
             @FormParam("ollamaNumGpu") String ollamaNumGpu,
@@ -300,9 +444,21 @@ public class OvcController {
             @FormParam("visionMaxFrames") String visionMaxFrames,
             @FormParam("visionBatchSize") String visionBatchSize,
             @FormParam("visionRefineEnabled") String visionRefineEnabled,
-            @FormParam("visionRefineThreshold") String visionRefineThreshold
+            @FormParam("visionRefineThreshold") String visionRefineThreshold,
+            @FormParam("audioEventsEnabled") String audioEventsEnabled,
+            @FormParam("audioEventsModel") String audioEventsModel,
+            @FormParam("audioEventsThreshold") String audioEventsThreshold,
+            @FormParam("audioEventsMinDuration") String audioEventsMinDuration,
+            @FormParam("audioEventsMergeGap") String audioEventsMergeGap
     ) {
         settingsService.saveSettings(
+            llmProvider,
+            bionicUrl,
+            bionicApiKey,
+            bionicModel,
+            bionicAnalysisModel,
+            bionicRefinementModel,
+            bionicVisionModel,
             ollamaUrl,
             ollamaModel,
             parseOrDefault(ollamaNumGpu, -1),
@@ -328,28 +484,40 @@ public class OvcController {
             parseOrDefault(visionMaxFrames, 240),
             parseOrDefault(visionBatchSize, 8),
             Boolean.parseBoolean(visionRefineEnabled),
-            parseOrDefault(visionRefineThreshold, 0.6)
+            parseOrDefault(visionRefineThreshold, 0.6),
+            Boolean.parseBoolean(audioEventsEnabled),
+            audioEventsModel,
+            parseOrDefault(audioEventsThreshold, 0.35),
+            parseOrDefault(audioEventsMinDuration, 1.0),
+            parseOrDefault(audioEventsMergeGap, 0.5)
         );
         return Response.seeOther(java.net.URI.create("/settings?saved=true")).build();
     }
 
     private int parseOrDefault(String val, int def) {
         if (val == null || val.isBlank()) return def;
-        try { return Integer.parseInt(val.trim()); } catch (NumberFormatException e) { return def; }
+        try { return Integer.parseInt(val.trim()); } catch (NumberFormatException e) {
+            warn("[OvcController] Invalid integer setting '" + val + "', using default " + def);
+            return def;
+        }
     }
 
     private double parseOrDefault(String val, double def) {
         if (val == null || val.isBlank()) return def;
-        try { return Double.parseDouble(val.trim()); } catch (NumberFormatException e) { return def; }
+        try { return Double.parseDouble(val.trim()); } catch (NumberFormatException e) {
+            warn("[OvcController] Invalid numeric setting '" + val + "', using default " + def);
+            return def;
+        }
     }
 
     // ─── Upload ───────────────────────────────────────────
 
     @GET
     @Path("upload")
-    public String uploadPage() {
+    public String uploadPage(@QueryParam("error") String error) {
         return upload
             .data("pageTitle", "Clippy - Upload Video")
+            .data("error", error)
             .render();
     }
 
@@ -358,7 +526,7 @@ public class OvcController {
     @Consumes(MediaType.MULTIPART_FORM_DATA)
     public Response handleUpload(@RestForm("file") FileUpload fileUpload) {
         if (fileUpload == null || fileUpload.filePath() == null || fileUpload.fileName() == null || fileUpload.fileName().isBlank()) {
-            return Response.seeOther(java.net.URI.create("/upload?error=No file selected")).build();
+            return Response.seeOther(redirectWithError("/upload", "No file selected")).build();
         }
 
         try {
@@ -369,12 +537,18 @@ public class OvcController {
             try (InputStream is = Files.newInputStream(uploadedPath)) {
                 job = videoService.uploadVideo(filename, is, Files.size(uploadedPath));
             }
+            if (job.getId() == null) {
+                return Response.seeOther(redirectWithError("/upload",
+                    job.getErrorMessage() != null ? job.getErrorMessage() : "Upload failed")).build();
+            }
 
             UUID jobId = job.getId();
             videoService.processVideo(jobId);
-            return Response.seeOther(java.net.URI.create("/job/" + jobId)).build();
-        } catch (IOException e) {
-            return Response.seeOther(java.net.URI.create("/upload?error=Upload failed: " + e.getMessage())).build();
+            return Response.seeOther(URI.create("/job/" + jobId)).build();
+        } catch (Exception e) {
+            error("[OvcController] Upload failed: " + e.getMessage(), e);
+            return Response.seeOther(redirectWithError("/upload",
+                "Upload failed: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()))).build();
         }
     }
 
@@ -395,6 +569,10 @@ public class OvcController {
             try (InputStream is = Files.newInputStream(uploadedPath)) {
                 job = videoService.uploadVideo(filename, is, Files.size(uploadedPath));
             }
+            if (job.getId() == null) {
+                return Response.serverError().entity(Map.of("error",
+                    job.getErrorMessage() != null ? job.getErrorMessage() : "Upload failed")).build();
+            }
 
             UUID jobId = job.getId();
             videoService.processVideo(jobId);
@@ -402,8 +580,10 @@ public class OvcController {
                 "jobId", jobId.toString(),
                 "redirect", "/job/" + jobId
             )).build();
-        } catch (IOException e) {
-            return Response.serverError().entity(Map.of("error", "Upload failed: " + e.getMessage())).build();
+        } catch (Exception e) {
+            error("[OvcController] API upload failed: " + e.getMessage(), e);
+            return Response.serverError().entity(Map.of("error",
+                "Upload failed: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()))).build();
         }
     }
 
@@ -411,13 +591,17 @@ public class OvcController {
 
     @GET
     @Path("job/select-video")
-    public String selectVideoPage() {
+    public String selectVideoPage(@QueryParam("error") String error) {
         String startPath = config.getStoragePath().toString();
         List<FileEntry> entries = storageBrowseService.browseFiles(startPath);
         return selectVideo
             .data("pageTitle", "Select Local Video")
             .data("entries", entries)
             .data("currentPath", startPath)
+            .data("error", error)
+            .data("actionUrl", "/job/create-from-file")
+            .data("formId", "use-file-form")
+            .data("buttonText", "Use This Video")
             .render();
     }
 
@@ -427,13 +611,7 @@ public class OvcController {
     public String browseVideos(
             @QueryParam("path") String path,
             @QueryParam("currentPath") String currentPath) {
-        String resolvedPath = path;
-        if ("..".equals(path) && currentPath != null) {
-            resolvedPath = Paths.get(currentPath).getParent().toString();
-        } else if ("~".equals(path)) {
-            resolvedPath = System.getProperty("user.home");
-        }
-
+        String resolvedPath = resolveBrowsePath(path, currentPath, config.getStoragePath().toString());
         List<FileEntry> entries = storageBrowseService.browseFiles(resolvedPath);
         return browseFilesFragment
             .data("entries", entries)
@@ -446,19 +624,35 @@ public class OvcController {
     @Consumes(MediaType.APPLICATION_FORM_URLENCODED)
     public Response createFromFile(@FormParam("filePath") String filePath) {
         if (filePath == null || filePath.isBlank()) {
-            return Response.seeOther(java.net.URI.create("/job/select-video?error=No file selected")).build();
+            return Response.seeOther(redirectWithError("/job/select-video", "No file selected")).build();
         }
-        java.nio.file.Path p = Paths.get(filePath).toAbsolutePath().normalize();
+        java.nio.file.Path p;
+        try {
+            p = Paths.get(filePath).toAbsolutePath().normalize();
+        } catch (Exception e) {
+            warn("[OvcController] Invalid file path: " + filePath + " - " + e.getMessage());
+            return Response.seeOther(redirectWithError("/job/select-video", "Invalid file path")).build();
+        }
         if (!Files.exists(p) || !Files.isRegularFile(p)) {
-            return Response.seeOther(java.net.URI.create("/job/select-video?error=File not found")).build();
+            return Response.seeOther(redirectWithError("/job/select-video", "File not found")).build();
         }
         if (!storageBrowseService.isAllowed(p)) {
-            return Response.seeOther(java.net.URI.create("/job/select-video?error=Access denied")).build();
+            return Response.seeOther(redirectWithError("/job/select-video", "Access denied")).build();
         }
-        VideoJob job = videoService.createJobFromLocalFile(filePath);
-        UUID jobId = job.getId();
-        videoService.processVideo(jobId);
-        return Response.seeOther(java.net.URI.create("/job/" + jobId)).build();
+        try {
+            VideoJob job = videoService.createJobFromLocalFile(filePath);
+            UUID jobId = job.getId();
+            if (jobId == null) {
+                return Response.seeOther(redirectWithError("/job/select-video",
+                    job.getErrorMessage() != null ? job.getErrorMessage() : "Could not create job")).build();
+            }
+            videoService.processVideo(jobId);
+            return Response.seeOther(URI.create("/job/" + jobId)).build();
+        } catch (Exception e) {
+            error("[OvcController] Creating job from local file failed: " + e.getMessage(), e);
+            return Response.seeOther(redirectWithError("/job/select-video",
+                "Could not create job: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()))).build();
+        }
     }
 
     // ─── Job ──────────────────────────────────────────────
@@ -507,6 +701,7 @@ public class OvcController {
             .data("processingPhaseLabel", phaseInfo.label())
             .data("phaseDetailLabel", phaseInfo.detailLabel())
             .data("phaseSubLabel", phaseInfo.subLabel())
+            .data("analysisSteps", executionManager.getAnalysisSteps(id))
             .data("chunks", chunkData)
             .render();
     }
@@ -543,6 +738,7 @@ public class OvcController {
             .data("processingPhaseLabel", phaseInfo.label())
             .data("phaseDetailLabel", phaseInfo.detailLabel())
             .data("phaseSubLabel", phaseInfo.subLabel())
+            .data("analysisSteps", executionManager.getAnalysisSteps(id))
             .render();
     }
 
@@ -559,6 +755,7 @@ public class OvcController {
             String lastStatus = "";
             int lastProgress = -1;
             int lastSuggestionCount = -1;
+            String lastStepsSignature = "";
 
             try {
                 while (!Thread.currentThread().isInterrupted()) {
@@ -575,11 +772,14 @@ public class OvcController {
                     int progress = executionManager.getProgress(id);
                     List<ClipSuggestion> suggestions = videoService.getSuggestions(id);
                     int suggestionCount = suggestions.size();
+                    List<JobExecutionManager.AnalysisStep> analysisSteps = executionManager.getAnalysisSteps(id);
+                    String stepsSignature = stepsSignature(analysisSteps);
 
                     boolean stateChanged = !phase.equals(lastPhase)
                         || !status.equals(lastStatus)
                         || progress != lastProgress
-                        || suggestionCount != lastSuggestionCount;
+                        || suggestionCount != lastSuggestionCount
+                        || !stepsSignature.equals(lastStepsSignature);
 
                     if (stateChanged) {
                         PhaseInfo phaseInfo = computePhaseInfo(phase);
@@ -592,6 +792,7 @@ public class OvcController {
                         data.put("phaseDetailLabel", phaseInfo.detailLabel());
                         data.put("phaseSubLabel", phaseInfo.subLabel());
                         data.put("suggestionCount", suggestionCount);
+                        data.put("analysisSteps", analysisStepMaps(analysisSteps));
                         writeSseEvent(writer, "state", data);
                         writer.flush();
 
@@ -599,6 +800,7 @@ public class OvcController {
                         lastStatus = status;
                         lastProgress = progress;
                         lastSuggestionCount = suggestionCount;
+                        lastStepsSignature = stepsSignature;
                     }
 
                     List<TranscriptionChunk> chunks = chunkRepo.findByJobIdOrderByChunkIndex(id);
@@ -631,11 +833,36 @@ public class OvcController {
                 }
             } catch (IOException e) {
                 // Client disconnected — expected, not an error
+                info("[OvcController] SSE client disconnected for job " + id);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
+                warn("[OvcController] SSE stream interrupted for job " + id);
             }
         };
         return Response.ok(stream).build();
+    }
+
+    private String stepsSignature(List<JobExecutionManager.AnalysisStep> steps) {
+        StringBuilder sb = new StringBuilder();
+        for (JobExecutionManager.AnalysisStep s : steps) {
+            sb.append(s.id()).append(':').append(s.status()).append(':')
+              .append(s.progress()).append(':').append(s.detail()).append('|');
+        }
+        return sb.toString();
+    }
+
+    private List<Map<String, Object>> analysisStepMaps(List<JobExecutionManager.AnalysisStep> steps) {
+        List<Map<String, Object>> result = new ArrayList<>();
+        for (JobExecutionManager.AnalysisStep s : steps) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", s.id());
+            m.put("label", s.label());
+            m.put("status", s.status());
+            m.put("progress", s.progress());
+            m.put("detail", s.detail());
+            result.add(m);
+        }
+        return result;
     }
 
     private void writeSseEvent(BufferedWriter writer, String eventName, Map<String, Object> data) throws IOException {
@@ -671,7 +898,7 @@ public class OvcController {
 
     @GET
     @Path("job/{id}/relocate")
-    public String relocatePage(@PathParam("id") UUID id) {
+    public String relocatePage(@PathParam("id") UUID id, @QueryParam("error") String error) {
         VideoJob job = videoService.getJob(id);
         if (job == null) return notFound();
         String startPath = config.getStoragePath().toString();
@@ -681,6 +908,10 @@ public class OvcController {
             .data("job", job)
             .data("entries", entries)
             .data("currentPath", startPath)
+            .data("error", error)
+            .data("actionUrl", "/job/" + id + "/relocate")
+            .data("formId", "relocate-file-form")
+            .data("buttonText", "Select This File")
             .render();
     }
 
@@ -688,22 +919,31 @@ public class OvcController {
     @Path("job/{id}/relocate")
     @Consumes(MediaType.APPLICATION_FORM_URLENCODED)
     public Response handleRelocate(@PathParam("id") UUID id, @FormParam("filePath") String filePath) {
+        String relocatePath = "/job/" + id + "/relocate";
         if (filePath == null || filePath.isBlank()) {
-            return Response.seeOther(java.net.URI.create("/job/" + id + "/relocate?error=No file selected")).build();
+            return Response.seeOther(redirectWithError(relocatePath, "No file selected")).build();
         }
-        java.nio.file.Path p = java.nio.file.Paths.get(filePath).toAbsolutePath().normalize();
+        java.nio.file.Path p;
+        try {
+            p = java.nio.file.Paths.get(filePath).toAbsolutePath().normalize();
+        } catch (Exception e) {
+            warn("[OvcController] Invalid relocate path: " + filePath + " - " + e.getMessage());
+            return Response.seeOther(redirectWithError(relocatePath, "Invalid file path")).build();
+        }
         if (!java.nio.file.Files.exists(p) || !java.nio.file.Files.isRegularFile(p)) {
-            return Response.seeOther(java.net.URI.create("/job/" + id + "/relocate?error=File not found")).build();
+            return Response.seeOther(redirectWithError(relocatePath, "File not found")).build();
         }
         if (!storageBrowseService.isAllowed(p)) {
-            return Response.seeOther(java.net.URI.create("/job/" + id + "/relocate?error=Access denied")).build();
+            return Response.seeOther(redirectWithError(relocatePath, "Access denied")).build();
         }
         try {
             videoService.relocateJobVideo(id, filePath);
         } catch (Exception e) {
-            return Response.seeOther(java.net.URI.create("/job/" + id + "/relocate?error=" + e.getMessage())).build();
+            error("[OvcController] Relocating video failed for job " + id + ": " + e.getMessage(), e);
+            return Response.seeOther(redirectWithError(relocatePath,
+                e.getMessage() != null ? e.getMessage() : "Relocate failed")).build();
         }
-        return Response.seeOther(java.net.URI.create("/job/" + id)).build();
+        return Response.seeOther(URI.create("/job/" + id)).build();
     }
 
     @POST
@@ -726,7 +966,9 @@ public class OvcController {
             videoService.updateTranscriptionChunk(id, chunkIndex, text);
             return Response.ok(Map.of("success", true)).build();
         } catch (Exception e) {
-            return Response.serverError().entity(Map.of("error", e.getMessage())).build();
+            error("[OvcController] Failed to update transcription chunk " + chunkIndex + " for job " + id + ": " + e.getMessage(), e);
+            return Response.serverError().entity(Map.of("error",
+                e.getMessage() != null ? e.getMessage() : "Failed to update chunk")).build();
         }
     }
 
@@ -756,13 +998,14 @@ public class OvcController {
         VideoJob job = videoService.getJob(id);
         if (job == null) return notFound();
 
-        List<WordTimestamp> words = parseWordTimestamps(job.getWordTimestampsJson());
+        List<WordTimestamp> words = loadWordsForDisplay(job);
         List<ClipSuggestion> clips = videoService.getSuggestions(id);
         List<TranscriptionSpan> spans = buildTranscriptionSpans(words, clips);
 
         return suggestions
             .data("pageTitle", "Select Clips - " + job.getOriginalFilename())
             .data("job", job)
+            .data("jobId", id.toString())
             .data("suggestions", clips)
             .data("selectedCount", videoService.countSelected(id))
             .data("spans", spans)
@@ -780,9 +1023,10 @@ public class OvcController {
         for (var cs : videoService.getSuggestions(jobId)) {
             if (cs.getId().equals(suggestionId)) { s = cs; break; }
         }
-        if (s == null) return fragmentsSuggestionCard.data("s", null).render();
+        if (s == null) return "<div class=\"notification is-warning\">Suggestion not found.</div>";
         return fragmentsSuggestionCard
             .data("s", s)
+            .data("jobId", jobId.toString())
             .render();
     }
 
@@ -810,8 +1054,8 @@ public class OvcController {
         for (var cs : videoService.getSuggestions(jobId)) {
             if (cs.getId().equals(suggestionId)) { s = cs; break; }
         }
-        if (s == null) return fragmentsSuggestionCard.data("s", null).render();
-        return fragmentsSuggestionCard.data("s", s).render();
+        if (s == null) return "<div class=\"notification is-warning\">Suggestion not found.</div>";
+        return fragmentsSuggestionCard.data("s", s).data("jobId", jobId.toString()).render();
     }
 
     @PATCH
@@ -828,7 +1072,10 @@ public class OvcController {
     private double toDouble(Object v) {
         if (v instanceof Number n) return n.doubleValue();
         if (v instanceof String s) {
-            try { return Double.parseDouble(s); } catch (NumberFormatException e) { return 0; }
+            try { return Double.parseDouble(s); } catch (NumberFormatException e) {
+                warn("[OvcController] Invalid numeric value: " + s);
+                return 0;
+            }
         }
         return 0;
     }
@@ -859,13 +1106,14 @@ public class OvcController {
         VideoJob job = videoService.getJob(id);
         if (job == null) return notFound();
 
-        List<WordTimestamp> words = parseWordTimestamps(job.getWordTimestampsJson());
+        List<WordTimestamp> words = loadWordsForDisplay(job);
         List<ClipSuggestion> suggestions = videoService.getSuggestions(id);
         List<TranscriptionSpan> spans = buildTranscriptionSpans(words, suggestions);
 
         return transcription
             .data("pageTitle", "Transcription - " + job.getOriginalFilename())
             .data("job", job)
+            .data("jobId", id.toString())
             .data("spans", spans)
             .data("suggestions", suggestions)
             .data("selectedCount", videoService.countSelected(id))
@@ -1010,6 +1258,17 @@ public class OvcController {
         if (processingPhase == null || processingPhase.isBlank()) {
             return new PhaseInfo("", "", "");
         }
+        if (processingPhase.startsWith("analyzing_retry")) {
+            // analyzing_retryN_segment_X_of_Y
+            String rest = processingPhase.substring("analyzing_retry".length());
+            int underscore = rest.indexOf('_');
+            String retryNum = underscore > 0 ? rest.substring(0, underscore) : "?";
+            String segPart = underscore > 0 ? rest.substring(underscore + 1) : rest;
+            String detail = segPart.replace("analyzing_segment_", "")
+                .replace("segment_", "Segment ").replace("_of_", " of ");
+            return new PhaseInfo("Analyzing content with AI... (retry " + retryNum + ")", detail,
+                "Scanning transcript chunk for highlights...");
+        }
         if (processingPhase.startsWith("analyzing_segment_")) {
             String[] parts = processingPhase.replace("analyzing_segment_", "").split("_of_");
             String detail = parts.length == 2 ? "Segment " + parts[0] + " of " + parts[1] : "";
@@ -1017,14 +1276,23 @@ public class OvcController {
         } else if (processingPhase.startsWith("refining_pass_")) {
             String passNum = processingPhase.replace("refining_pass_", "");
             return new PhaseInfo("Refining clip suggestions...", "Refinement pass " + passNum, "Merging overlaps and re-ranking suggestions...");
+        } else if (processingPhase.startsWith("vision_batch_")) {
+            String batch = processingPhase.replace("vision_batch_", "");
+            return new PhaseInfo("Analyzing video frames with vision model...", "Frame batch " + batch,
+                "Sending sampled frames to the multimodal model...");
         }
-        String label = switch (processingPhase) {
-            case "extracting_audio" -> "Converting video to audio...";
-            case "transcribing" -> "Transcribing audio...";
-            case "analyzing" -> "Analyzing content with AI...";
-            default -> "";
+        return switch (processingPhase) {
+            case "extracting_audio" -> new PhaseInfo("Converting video to audio...", "", "Extracting the audio track for transcription");
+            case "transcribing" -> new PhaseInfo("Transcribing audio...", "", "Running speech recognition in chunks");
+            case "analyzing" -> new PhaseInfo("Analyzing content with AI...", "", "Analyzing transcript with LLM");
+            case "detecting_scenes" -> new PhaseInfo("Detecting scene cuts...", "", "Running PySceneDetect on the video");
+            case "diarizing_speakers" -> new PhaseInfo("Detecting speakers...", "", "Running optional speaker diarization");
+            case "vision_frames" -> new PhaseInfo("Extracting video frames...", "", "Sampling frames for vision analysis");
+            case "vision_refine" -> new PhaseInfo("Refining visual moments...", "", "Ranking and deduplicating vision candidates");
+            case "analyzing_audio_events" -> new PhaseInfo("Detecting audio events...", "", "Scanning audio for laughter, clapping, cheering, music and other events");
+            case "scoring" -> new PhaseInfo("Scoring highlight moments...", "", "Combining confidence, transcript and event signals");
+            default -> new PhaseInfo("", "", "");
         };
-        return new PhaseInfo(label, "", "");
     }
 
     private List<WordTimestamp> parseWordTimestamps(String json) {
@@ -1032,8 +1300,416 @@ public class OvcController {
         try {
             return mapper.readValue(json, new TypeReference<>() {});
         } catch (Exception e) {
+            error("[OvcController] Failed to parse word timestamps JSON: " + e.getMessage(), e);
             return List.of();
         }
+    }
+
+    private List<WordTimestamp> loadWordsForDisplay(VideoJob job) {
+        List<WordTimestamp> words = parseWordTimestamps(job.getWordTimestampsJson());
+        if (!words.isEmpty()) return words;
+        if (job.getId() == null) return List.of();
+        List<TranscriptionChunk> chunks = chunkRepo.findByJobIdOrderByChunkIndex(job.getId());
+        List<WordTimestamp> fromChunks = new ArrayList<>();
+        for (TranscriptionChunk chunk : chunks) {
+            if (chunk.getText() == null || chunk.getText().isBlank()) continue;
+            String[] parts = chunk.getText().trim().split("\\s+");
+            double duration = chunk.getEndTime() - chunk.getStartTime();
+            double per = parts.length > 0 ? duration / parts.length : 0;
+            for (int i = 0; i < parts.length; i++) {
+                fromChunks.add(new WordTimestamp(parts[i],
+                    chunk.getStartTime() + i * per, chunk.getStartTime() + (i + 1) * per));
+            }
+        }
+        if (!fromChunks.isEmpty()) return fromChunks;
+        String text = job.getTranscriptionText();
+        if (text == null || text.isBlank()) return List.of();
+        String[] parts = text.trim().split("\\s+");
+        double duration = job.getDurationSeconds() != null && job.getDurationSeconds() > 0
+            ? job.getDurationSeconds() : parts.length * 0.4;
+        double per = parts.length > 0 ? duration / parts.length : 0;
+        List<WordTimestamp> approximate = new ArrayList<>();
+        for (int i = 0; i < parts.length; i++) {
+            approximate.add(new WordTimestamp(parts[i], i * per, (i + 1) * per));
+        }
+        return approximate;
+    }
+
+    // ─── Advanced Timeline ─────────────────────────────────
+
+    public record TimelineItem(
+        String kind, String label, String detail,
+        double start, double end,
+        String leftPct, String widthPct,
+        String startFmt, String endFmt,
+        int lane, int topPx, String cssClass
+    ) {}
+
+    public record TimelineTick(String label, String leftPct) {}
+
+    public record TimelineEventFilter(String label, String kind, String eventLabel) {}
+
+    @GET
+    @Path("job/{id}/timeline")
+    public String timelinePage(@PathParam("id") UUID id) {
+        VideoJob job = videoService.getJob(id);
+        if (job == null) return notFound();
+
+        List<TranscriptionChunk> chunks = chunkRepo.findByJobIdOrderByChunkIndex(id);
+        List<WordTimestamp> words = loadWordsForDisplay(job);
+        List<AnalysisEvent> events = analysisEventRepo.findByJobIdOrderByStart(id);
+        List<SceneBoundary> scenes = sceneRepo.findByJobIdOrderBySceneIndex(id);
+        List<ClipSuggestion> suggestions = videoService.getSuggestions(id);
+
+        double duration = job.getDurationSeconds() != null ? job.getDurationSeconds() : 0;
+        for (TranscriptionChunk c : chunks) duration = Math.max(duration, c.getEndTime());
+        for (WordTimestamp w : words) duration = Math.max(duration, w.end());
+        for (AnalysisEvent e : events) if (e.getEndTimeSeconds() != null) duration = Math.max(duration, e.getEndTimeSeconds());
+        for (SceneBoundary s : scenes) if (s.getEndTimeSeconds() != null) duration = Math.max(duration, s.getEndTimeSeconds());
+        for (ClipSuggestion s : suggestions) if (s.getEndTimeSeconds() != null) duration = Math.max(duration, s.getEndTimeSeconds());
+        if (duration <= 0) duration = 1.0;
+
+        List<TimelineItem> transcriptItems = new ArrayList<>();
+        if (!chunks.isEmpty()) {
+            for (TranscriptionChunk c : chunks) {
+                if (c.getText() == null || c.getText().isBlank()) continue;
+                transcriptItems.add(timelineItem("transcript", c.getText().trim(), "",
+                    c.getStartTime(), c.getEndTime(), duration, 0, "timeline-transcript-item"));
+            }
+        } else if (!words.isEmpty()) {
+            StringBuilder text = new StringBuilder();
+            double segStart = words.get(0).start();
+            double lastEnd = segStart;
+            int count = 0;
+            for (int i = 0; i < words.size(); i++) {
+                WordTimestamp w = words.get(i);
+                boolean gap = i > 0 && (w.start() - lastEnd) > 1.5 && text.length() > 0;
+                boolean timeBreak = (w.end() - segStart) >= 8.0 && count >= 8;
+                if (gap || timeBreak) {
+                    transcriptItems.add(timelineItem("transcript", text.toString().trim(), "",
+                        segStart, lastEnd, duration, 0, "timeline-transcript-item"));
+                    text.setLength(0);
+                    segStart = w.start();
+                    count = 0;
+                }
+                if (text.length() > 0) text.append(' ');
+                text.append(w.word());
+                lastEnd = w.end();
+                count++;
+            }
+            if (text.length() > 0) {
+                transcriptItems.add(timelineItem("transcript", text.toString().trim(), "",
+                    segStart, lastEnd, duration, 0, "timeline-transcript-item"));
+            }
+        } else if (job.getTranscriptionText() != null && !job.getTranscriptionText().isBlank()) {
+            transcriptItems.add(timelineItem("transcript", job.getTranscriptionText().trim(), "",
+                0, duration, duration, 0, "timeline-transcript-item"));
+        }
+
+        List<TimelineItem> speakerItems = new ArrayList<>();
+        List<AnalysisEvent> speakerEvents = new ArrayList<>();
+        for (AnalysisEvent e : events) {
+            if ("speaker".equals(e.getType())) speakerEvents.add(e);
+        }
+        speakerEvents.sort(Comparator.comparingDouble(e -> e.getStartTimeSeconds() != null ? e.getStartTimeSeconds() : 0));
+        List<Double> speakerLaneEnds = new ArrayList<>();
+        for (AnalysisEvent e : speakerEvents) {
+            double start = e.getStartTimeSeconds() != null ? e.getStartTimeSeconds() : 0;
+            double end = e.getEndTimeSeconds() != null ? e.getEndTimeSeconds() : start;
+            int lane = assignLane(speakerLaneEnds, start, end);
+            speakerItems.add(timelineItem("speaker", e.getLabel() != null ? e.getLabel() : "Speaker",
+                "", start, end, duration, lane, "timeline-speaker-item lane-" + (lane % 6)));
+        }
+        int speakerLaneCount = Math.max(1, speakerLaneEnds.size());
+
+        record RawEvent(String label, String detail, double start, double end, String kind, String cssClass) {}
+        List<RawEvent> rawEvents = new ArrayList<>();
+        for (SceneBoundary sb : scenes) {
+            double start = sb.getStartTimeSeconds() != null ? sb.getStartTimeSeconds() : 0;
+            double end = sb.getEndTimeSeconds() != null ? sb.getEndTimeSeconds() : start;
+            int idx = sb.getSceneIndex() != null ? sb.getSceneIndex() + 1 : rawEvents.size() + 1;
+            rawEvents.add(new RawEvent("Scene " + idx, "Scene cut", start, end, "scene", "timeline-event-item event-scene"));
+        }
+        for (AnalysisEvent e : events) {
+            if ("speaker".equals(e.getType())) continue;
+            double start = e.getStartTimeSeconds() != null ? e.getStartTimeSeconds() : 0;
+            double end = e.getEndTimeSeconds() != null ? e.getEndTimeSeconds() : start;
+            String type = e.getType() != null ? e.getType() : "event";
+            String detail = type;
+            if (e.getConfidence() != null) {
+                detail += " · " + Math.round(e.getConfidence() * 100) + "%";
+            }
+            String css = "timeline-event-item event-" + type.replaceAll("[^a-zA-Z0-9_-]", "");
+            rawEvents.add(new RawEvent(e.getLabel() != null ? e.getLabel() : type, detail, start, end, type, css));
+        }
+        rawEvents.sort(Comparator.comparingDouble(RawEvent::start));
+        List<TimelineItem> eventItems = new ArrayList<>();
+        List<Double> eventLaneEnds = new ArrayList<>();
+        for (RawEvent re : rawEvents) {
+            int lane = assignLane(eventLaneEnds, re.start(), re.end());
+            eventItems.add(timelineItem(re.kind(), re.label(), re.detail(), re.start(), re.end(),
+                duration, lane, re.cssClass()));
+        }
+        int eventLaneCount = Math.max(1, eventLaneEnds.size());
+
+        List<TimelineEventFilter> eventFilters = new ArrayList<>();
+        if (!eventItems.isEmpty()) {
+            eventFilters.add(new TimelineEventFilter("All events", "", ""));
+            boolean hasScene = eventItems.stream().anyMatch(i -> "scene".equals(i.kind()));
+            boolean hasVision = eventItems.stream().anyMatch(i -> "vision".equals(i.kind()));
+            if (hasScene) eventFilters.add(new TimelineEventFilter("Scene cuts", "scene", ""));
+            if (hasVision) eventFilters.add(new TimelineEventFilter("Vision", "vision", ""));
+            Set<String> audioLabels = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+            for (TimelineItem item : eventItems) {
+                if ("audio".equals(item.kind()) && item.label() != null && !item.label().isBlank()) {
+                    audioLabels.add(item.label());
+                }
+            }
+            for (String label : audioLabels) {
+                eventFilters.add(new TimelineEventFilter(label, "audio", label));
+            }
+        }
+
+        List<TimelineItem> highlightItems = new ArrayList<>();
+        List<ClipSuggestion> sortedSuggestions = new ArrayList<>(suggestions);
+        sortedSuggestions.sort(Comparator.comparingDouble(s -> s.getStartTimeSeconds() != null ? s.getStartTimeSeconds() : 0));
+        for (ClipSuggestion s : sortedSuggestions) {
+            double start = s.getStartTimeSeconds() != null ? s.getStartTimeSeconds() : 0;
+            double end = s.getEndTimeSeconds() != null ? s.getEndTimeSeconds() : start;
+            String detail = "Score " + s.getMomentScorePercent() + "%"
+                + (Boolean.TRUE.equals(s.getIsSelected()) ? " · selected" : "");
+            String css = "timeline-highlight-item" + (Boolean.TRUE.equals(s.getIsSelected()) ? " selected" : "");
+            highlightItems.add(timelineItem("highlight", s.getTitle() != null ? s.getTitle() : "Highlight",
+                detail, start, end, duration, 0, css));
+        }
+
+        List<TimelineTick> ticks = new ArrayList<>();
+        for (int i = 0; i <= 4; i++) {
+            int pct = i * 25;
+            ticks.add(new TimelineTick(formatTime(duration * pct / 100.0), String.format(Locale.ROOT, "%.2f", (double) pct)));
+        }
+
+        return timeline
+            .data("pageTitle", "Timeline - " + job.getOriginalFilename())
+            .data("job", job)
+            .data("jobId", id.toString())
+            .data("durationSeconds", duration)
+            .data("formattedDuration", formatTime(duration))
+            .data("transcriptItems", transcriptItems)
+            .data("speakerItems", speakerItems)
+            .data("eventItems", eventItems)
+            .data("eventFilters", eventFilters)
+            .data("highlightItems", highlightItems)
+            .data("speakerLaneCount", speakerLaneCount)
+            .data("eventLaneCount", eventLaneCount)
+            .data("speakerTrackHeight", speakerLaneCount * 32 + 8)
+            .data("eventTrackHeight", eventLaneCount * 32 + 8)
+            .data("ticks", ticks)
+            .render();
+    }
+
+    private int assignLane(List<Double> laneEnds, double start, double end) {
+        for (int i = 0; i < laneEnds.size(); i++) {
+            if (laneEnds.get(i) <= start + 0.05) {
+                laneEnds.set(i, end);
+                return i;
+            }
+        }
+        laneEnds.add(end);
+        return laneEnds.size() - 1;
+    }
+
+    private TimelineItem timelineItem(String kind, String label, String detail,
+                                      double rawStart, double rawEnd, double duration,
+                                      int lane, String cssClass) {
+        double start = Math.max(0, rawStart);
+        double end = Math.max(start, rawEnd);
+        if (start > duration) start = duration;
+        if (end > duration) end = duration;
+        double left = duration > 0 ? (start / duration) * 100.0 : 0;
+        double width = duration > 0 ? ((end - start) / duration) * 100.0 : 0;
+        if (left > 100) left = 100;
+        if (width < 0.35) width = 0.35;
+        if (left + width > 100) width = Math.max(0.35, 100 - left);
+        return new TimelineItem(kind, label, detail, start, end,
+            String.format(Locale.ROOT, "%.2f", left),
+            String.format(Locale.ROOT, "%.2f", width),
+            formatTime(start), formatTime(end), lane, lane * 32, cssClass);
+    }
+
+    // ─── Moment Explorer ───────────────────────────────────
+
+    public record SignalView(String key, String label, double value, String valueText) {}
+    public record FilterOption(String key, String label) {}
+    public record MomentView(ClipSuggestion suggestion, double score, int scorePercent,
+                             List<SignalView> signals, String excerpt, String topSignalLabel) {}
+
+    @GET
+    @Path("job/{id}/moments")
+    public String momentsPage(@PathParam("id") UUID id,
+                              @QueryParam("minScore") Integer minScore,
+                              @QueryParam("status") String status,
+                              @QueryParam("signal") String signal,
+                              @QueryParam("q") String q,
+                              @QueryParam("sort") String sort) {
+        VideoJob job = videoService.getJob(id);
+        if (job == null) return notFound();
+
+        int min = minScore == null ? 0 : Math.max(0, Math.min(100, minScore));
+        String statusFilter = (status == null || status.isBlank()) ? "all" : status;
+        if (!Set.of("all", "selected", "unselected", "locked").contains(statusFilter)) statusFilter = "all";
+        String signalFilter = signal == null ? "" : signal;
+        String query = q == null ? "" : q.trim();
+        String sortBy = (sort == null || sort.isBlank()) ? "score" : sort;
+        if (!Set.of("score", "confidence", "start", "end").contains(sortBy)) sortBy = "score";
+
+        List<WordTimestamp> words = loadWordsForDisplay(job);
+        List<SceneBoundary> scenes = sceneRepo.findByJobIdOrderBySceneIndex(id);
+        List<AnalysisEvent> events = analysisEventRepo.findByJobIdOrderByStart(id);
+        List<ClipSuggestion> allSuggestions = videoService.getSuggestions(id);
+        String prompt = job.getAnalysisPrompt();
+        if (prompt == null || prompt.isBlank()) prompt = config.getAnalysisPrompt();
+
+        List<MomentView> allViews = new ArrayList<>();
+        for (ClipSuggestion s : allSuggestions) {
+            allViews.add(buildMomentView(s, words, scenes, events, prompt));
+        }
+        String needle = query.toLowerCase(Locale.ROOT);
+        List<MomentView> filtered = new ArrayList<>();
+        for (MomentView mv : allViews) {
+            ClipSuggestion s = mv.suggestion();
+            if (mv.scorePercent() < min) continue;
+            if ("selected".equals(statusFilter) && !Boolean.TRUE.equals(s.getIsSelected())) continue;
+            if ("unselected".equals(statusFilter) && Boolean.TRUE.equals(s.getIsSelected())) continue;
+            if ("locked".equals(statusFilter) && !Boolean.TRUE.equals(s.getIsLocked())) continue;
+            if (!signalFilter.isBlank()) {
+                boolean found = mv.signals().stream().anyMatch(sig -> sig.key().equals(signalFilter) && sig.value() > 0.0);
+                if (!found) continue;
+            }
+            if (!needle.isEmpty()) {
+                String haystack = ((s.getTitle() != null ? s.getTitle() : "") + " "
+                    + (s.getReason() != null ? s.getReason() : "") + " "
+                    + (mv.excerpt() != null ? mv.excerpt() : "")).toLowerCase(Locale.ROOT);
+                if (!haystack.contains(needle)) continue;
+            }
+            filtered.add(mv);
+        }
+        Comparator<MomentView> comparator = switch (sortBy) {
+            case "confidence" -> Comparator.comparingDouble((MomentView m) ->
+                m.suggestion().getConfidenceScore() != null ? m.suggestion().getConfidenceScore() : 0).reversed();
+            case "start" -> Comparator.comparingDouble(m ->
+                m.suggestion().getStartTimeSeconds() != null ? m.suggestion().getStartTimeSeconds() : 0);
+            case "end" -> Comparator.comparingDouble(m ->
+                m.suggestion().getEndTimeSeconds() != null ? m.suggestion().getEndTimeSeconds() : 0);
+            default -> Comparator.comparingDouble(MomentView::score).reversed();
+        };
+        filtered.sort(comparator.thenComparingDouble(m ->
+            m.suggestion().getStartTimeSeconds() != null ? m.suggestion().getStartTimeSeconds() : 0));
+
+        List<FilterOption> signalOptions = new ArrayList<>();
+        for (Map.Entry<String, String> e : MomentScoringService.signalLabels().entrySet()) {
+            if (!"llm_confidence".equals(e.getKey())) {
+                signalOptions.add(new FilterOption(e.getKey(), e.getValue()));
+            }
+        }
+
+        return moments
+            .data("pageTitle", "Moment Explorer - " + job.getOriginalFilename())
+            .data("job", job)
+            .data("jobId", id.toString())
+            .data("moments", filtered)
+            .data("totalCount", allViews.size())
+            .data("filteredCount", filtered.size())
+            .data("selectedCount", videoService.countSelected(id))
+            .data("minScore", min)
+            .data("statusFilter", statusFilter)
+            .data("signalFilter", signalFilter)
+            .data("q", query)
+            .data("sort", sortBy)
+            .data("signalOptions", signalOptions)
+            .render();
+    }
+
+    private MomentView buildMomentView(ClipSuggestion s, List<WordTimestamp> words,
+                                       List<SceneBoundary> scenes, List<AnalysisEvent> events,
+                                       String prompt) {
+        double score;
+        Map<String, Double> contributions;
+        if (s.getMomentScore() != null && s.getScoreBreakdown() != null && !s.getScoreBreakdown().isBlank()) {
+            score = s.getMomentScore();
+            contributions = momentScoringService.parseBreakdown(s.getScoreBreakdown());
+        } else {
+            MomentScoringService.MomentScore ms = momentScoringService.score(s, words, scenes, events, prompt);
+            score = ms.score();
+            contributions = ms.contributions();
+        }
+        List<SignalView> signals = new ArrayList<>();
+        for (Map.Entry<String, Double> e : contributions.entrySet()) {
+            double v = e.getValue() != null ? e.getValue() : 0;
+            if (v <= 0.0001) continue;
+            signals.add(new SignalView(e.getKey(), MomentScoringService.labelForSignal(e.getKey()),
+                v, String.format(Locale.ROOT, "%.2f", v)));
+        }
+        signals.sort(Comparator.comparingDouble(SignalView::value).reversed());
+        String topSignal = signals.isEmpty() ? "" : signals.get(0).label();
+        String excerpt = buildExcerpt(words, s.getStartTimeSeconds(), s.getEndTimeSeconds());
+        int pct = (int) Math.round(score * 100);
+        return new MomentView(s, score, pct, signals, excerpt, topSignal);
+    }
+
+    private String buildExcerpt(List<WordTimestamp> words, Double startD, Double endD) {
+        if (words == null || words.isEmpty() || startD == null || endD == null) return "";
+        double start = startD;
+        double end = endD;
+        StringBuilder sb = new StringBuilder();
+        for (WordTimestamp w : words) {
+            double mid = (w.start() + w.end()) / 2.0;
+            if (mid < start || mid > end) continue;
+            if (sb.length() > 0) {
+                if (sb.length() + w.word().length() + 1 > 220) {
+                    return sb + " …";
+                }
+                sb.append(' ');
+            }
+            sb.append(w.word());
+        }
+        return sb.toString();
+    }
+
+    @POST
+    @Path("job/{id}/moments/{sid}/toggle")
+    @Produces(MediaType.TEXT_HTML)
+    public String toggleMoment(@PathParam("id") UUID jobId, @PathParam("sid") UUID sid) {
+        videoService.toggleSuggestion(jobId, sid);
+        return renderMomentRow(jobId, sid);
+    }
+
+    @POST
+    @Path("job/{id}/moments/{sid}/lock")
+    @Produces(MediaType.TEXT_HTML)
+    public String toggleMomentLock(@PathParam("id") UUID jobId, @PathParam("sid") UUID sid) {
+        videoService.toggleSuggestionLock(jobId, sid);
+        return renderMomentRow(jobId, sid);
+    }
+
+    private String renderMomentRow(UUID jobId, UUID sid) {
+        VideoJob job = videoService.getJob(jobId);
+        if (job == null) return "<div class=\"notification is-warning\">Job not found.</div>";
+        ClipSuggestion found = null;
+        for (ClipSuggestion cs : videoService.getSuggestions(jobId)) {
+            if (cs.getId().equals(sid)) { found = cs; break; }
+        }
+        if (found == null) return "<div class=\"notification is-warning\">Suggestion not found.</div>";
+        List<WordTimestamp> words = loadWordsForDisplay(job);
+        List<SceneBoundary> scenes = sceneRepo.findByJobIdOrderBySceneIndex(jobId);
+        List<AnalysisEvent> events = analysisEventRepo.findByJobIdOrderByStart(jobId);
+        String prompt = job.getAnalysisPrompt();
+        if (prompt == null || prompt.isBlank()) prompt = config.getAnalysisPrompt();
+        MomentView mv = buildMomentView(found, words, scenes, events, prompt);
+        return fragmentsMomentRow
+            .data("m", mv)
+            .data("jobId", jobId.toString())
+            .render();
     }
 
     // ─── Results ──────────────────────────────────────────
@@ -1047,7 +1723,7 @@ public class OvcController {
         return results
             .data("pageTitle", "Results - " + job.getOriginalFilename())
             .data("job", job)
-            .data("clips", videoService.getClips(id))
+            .data("clips", clipRepo.findByJobId(id))
             .render();
     }
 
@@ -1056,80 +1732,132 @@ public class OvcController {
     @GET
     @Path("api/clips/{id}/video")
     @Produces("video/mp4")
-    public Response downloadClip(@PathParam("id") UUID clipId) {
+    public Response downloadClip(@PathParam("id") UUID clipId,
+                                 @jakarta.ws.rs.core.Context HttpHeaders headers) {
         Clip clip = clipRepo.findById(clipId);
         if (clip == null) return Response.status(404).build();
 
         java.nio.file.Path file = Paths.get(clip.getFilePath());
         if (!Files.exists(file)) return Response.status(404).build();
 
-        StreamingOutput stream = output -> Files.copy(file, output);
-        return Response.ok(stream)
-            .header("Content-Disposition", "attachment; filename=\"" + clip.getFilename() + "\"")
-            .header("Content-Length", clip.getFileSize())
-            .build();
+        String filename = clip.getFilename().replace("\"", "");
+        return serveFileWithRanges(file, "video/mp4",
+            "attachment; filename=\"" + filename + "\"", headers.getHeaderString("Range"));
     }
 
     @GET
     @Path("api/clips/{id}/preview")
     @Produces("video/mp4")
-    public Response previewClip(@PathParam("id") UUID clipId) {
+    public Response previewClip(@PathParam("id") UUID clipId,
+                                @jakarta.ws.rs.core.Context HttpHeaders headers) {
         Clip clip = clipRepo.findById(clipId);
         if (clip == null) return Response.status(404).build();
 
         java.nio.file.Path file = Paths.get(clip.getFilePath());
         if (!Files.exists(file)) return Response.status(404).build();
 
-        StreamingOutput stream = output -> Files.copy(file, output);
-        return Response.ok(stream)
-            .header("Content-Disposition", "inline")
-            .build();
+        return serveFileWithRanges(file, "video/mp4", "inline", headers.getHeaderString("Range"));
     }
 
     // ─── Job Video Endpoint ───────────────────────────────
 
     @GET
     @Path("job/{id}/video")
-    public Response getJobVideo(@PathParam("id") UUID id, @jakarta.ws.rs.core.Context jakarta.ws.rs.core.HttpHeaders headers) {
+    public Response getJobVideo(@PathParam("id") UUID id, @jakarta.ws.rs.core.Context HttpHeaders headers) {
         VideoJob job = videoService.getJob(id);
         if (job == null) return Response.status(404).build();
 
         java.nio.file.Path file = Paths.get(job.getFilePath());
         if (!Files.exists(file)) return Response.status(404).build();
 
-        long fileSize = file.toFile().length();
-        String rangeHeader = headers.getHeaderString("Range");
+        return serveFileWithRanges(file, "video/mp4", "inline", headers.getHeaderString("Range"));
+    }
 
-        if (rangeHeader != null && rangeHeader.startsWith("bytes=")) {
-            String[] ranges = rangeHeader.substring(6).split("-");
-            long start = Long.parseLong(ranges[0]);
-            long end = ranges.length > 1 && !ranges[1].isEmpty() ? Long.parseLong(ranges[1]) : fileSize - 1;
-            if (end >= fileSize) end = fileSize - 1;
-            long contentLength = end - start + 1;
-
-            try (var raf = new java.io.RandomAccessFile(file.toFile(), "r")) {
-                raf.seek(start);
-                byte[] buffer = new byte[(int) contentLength];
-                raf.readFully(buffer);
-                return Response.status(206)
-                    .header("Content-Type", "video/mp4")
-                    .header("Accept-Ranges", "bytes")
-                    .header("Content-Range", "bytes " + start + "-" + end + "/" + fileSize)
-                    .header("Content-Length", contentLength)
-                    .entity(buffer)
-                    .build();
-            } catch (IOException e) {
-                return Response.serverError().build();
+    /**
+     * Streams a file with HTTP Range support, avoiding loading the whole range
+     * into memory (previous implementation allocated a byte[] of the range size).
+     */
+    private Response serveFileWithRanges(java.nio.file.Path file, String contentType, String disposition, String rangeHeader) {
+        try {
+            long fileSize = Files.size(file);
+            if (fileSize == 0) {
+                return Response.ok().header("Content-Type", contentType)
+                    .header("Content-Length", 0).build();
             }
+            long start = 0;
+            long end = fileSize - 1;
+            boolean partial = false;
+            if (rangeHeader != null && rangeHeader.startsWith("bytes=")) {
+                String spec = rangeHeader.substring(6).split(",")[0].trim();
+                String[] parts = spec.split("-", -1);
+                try {
+                    if (parts.length == 2) {
+                        if (!parts[0].isEmpty()) {
+                            start = Long.parseLong(parts[0]);
+                            if (!parts[1].isEmpty()) {
+                                end = Long.parseLong(parts[1]);
+                            }
+                        } else if (!parts[1].isEmpty()) {
+                            long suffix = Long.parseLong(parts[1]);
+                            start = Math.max(0, fileSize - suffix);
+                        }
+                        if (end >= fileSize) end = fileSize - 1;
+                        if (start < 0 || start >= fileSize || end < start) {
+                            return Response.status(416)
+                                .header("Content-Range", "bytes */" + fileSize)
+                                .build();
+                        }
+                        partial = true;
+                    }
+                } catch (NumberFormatException nfe) {
+                    warn("[OvcController] Ignoring malformed Range header: " + rangeHeader);
+                    start = 0;
+                    end = fileSize - 1;
+                    partial = false;
+                }
+            }
+            final long fStart = start;
+            final long fLength = end - start + 1;
+            StreamingOutput stream = output -> {
+                try (InputStream in = Files.newInputStream(file)) {
+                    long toSkip = fStart;
+                    while (toSkip > 0) {
+                        long skipped = in.skip(toSkip);
+                        if (skipped <= 0) {
+                            if (in.read() < 0) break;
+                            toSkip--;
+                        } else {
+                            toSkip -= skipped;
+                        }
+                    }
+                    byte[] buffer = new byte[8192];
+                    long remaining = fLength;
+                    while (remaining > 0) {
+                        int read = in.read(buffer, 0, (int) Math.min(buffer.length, remaining));
+                        if (read < 0) break;
+                        output.write(buffer, 0, read);
+                        remaining -= read;
+                    }
+                } catch (IOException e) {
+                    // Client disconnect during video streaming is normal
+                    warn("[OvcController] Video stream ended early: " + e.getMessage());
+                }
+            };
+            var builder = partial ? Response.status(206) : Response.ok();
+            builder.header("Content-Type", contentType)
+                .header("Accept-Ranges", "bytes")
+                .header("Content-Length", fLength);
+            if (partial) {
+                builder.header("Content-Range", "bytes " + start + "-" + end + "/" + fileSize);
+            }
+            if (disposition != null) {
+                builder.header("Content-Disposition", disposition);
+            }
+            return builder.entity(stream).build();
+        } catch (IOException e) {
+            error("[OvcController] Failed to serve file " + file + ": " + e.getMessage(), e);
+            return Response.serverError().build();
         }
-
-        StreamingOutput stream = output -> Files.copy(file, output);
-        return Response.ok(stream)
-            .header("Content-Type", "video/mp4")
-            .header("Accept-Ranges", "bytes")
-            .header("Content-Length", fileSize)
-            .header("Content-Disposition", "inline")
-            .build();
     }
 
     // ─── Jobs list ────────────────────────────────────────
@@ -1176,10 +1904,28 @@ public class OvcController {
 
     // ─── Helpers ─────────────────────────────────────────
 
+    private URI redirectWithError(String path, String errorMessage) {
+        String encoded = URLEncoder.encode(errorMessage == null ? "" : errorMessage, StandardCharsets.UTF_8);
+        return URI.create(path + "?error=" + encoded);
+    }
+
+    private String escapeHtml(String value) {
+        if (value == null) return "";
+        return value.replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("\"", "&quot;")
+            .replace("'", "&#39;");
+    }
+
     private String notFound() {
-        return index
+        String html = notFoundTemplate
             .data("pageTitle", "Not Found")
-            .data("jobs", List.of())
             .render();
+        throw new jakarta.ws.rs.WebApplicationException(
+            Response.status(Response.Status.NOT_FOUND)
+                .type(MediaType.TEXT_HTML)
+                .entity(html)
+                .build());
     }
 }

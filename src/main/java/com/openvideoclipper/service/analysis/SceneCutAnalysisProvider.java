@@ -56,13 +56,15 @@ public class SceneCutAnalysisProvider implements AnalysisProvider {
                 throw new AnalysisException("PySceneDetect failed: " + output.toString(), null);
             }
 
-            // The script outputs the JSON at the end. Let's find it.
+            // The script outputs the JSON result. Find the start of the root object
+            // (lastIndexOf would pick the last nested scene object instead).
             String outStr = output.toString().trim();
-            int jsonStart = outStr.lastIndexOf("{");
-            if (jsonStart == -1) {
+            int jsonStart = outStr.indexOf('{');
+            int jsonEnd = outStr.lastIndexOf('}');
+            if (jsonStart < 0 || jsonEnd <= jsonStart) {
                 throw new AnalysisException("Could not find JSON output from PySceneDetect", null);
             }
-            String jsonPart = outStr.substring(jsonStart);
+            String jsonPart = outStr.substring(jsonStart, jsonEnd + 1);
 
             var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
             var root = mapper.readTree(jsonPart);
