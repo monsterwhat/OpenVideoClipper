@@ -1,6 +1,6 @@
 """Optional face/subject tracking for OVC auto-reframe and split-screen layouts.
 
-Usage: python track_faces.py <video-path> [--interval 1.0] [--max-samples 600]
+Usage: python track_faces.py <video-path> [--interval 0.5] [--max-samples 600]
 Requires opencv-python (cv2). Prints JSON lines:
   {"type":"progress","pct":...}
   {"type":"complete","samples":[{"t":0.0,"x":0.5,"y":0.4,"confidence":0.8,
@@ -19,8 +19,8 @@ def emit(obj):
     sys.stdout.flush()
 
 
-def smooth_samples(raw, window=2):
-    """Confidence-weighted moving average over neighbouring samples."""
+def smooth_samples(raw, window=1):
+    """Confidence-weighted moving average over confident neighbouring samples."""
     out = []
     for idx, s in enumerate(raw):
         lo = max(0, idx - window)
@@ -29,10 +29,12 @@ def smooth_samples(raw, window=2):
         sx = 0.0
         sy = 0.0
         for j in range(lo, hi):
-            w = max(0.05, float(raw[j].get("confidence", 0.0)))
-            sw += w
-            sx += raw[j]["x"] * w
-            sy += raw[j]["y"] * w
+            conf = float(raw[j].get("confidence", 0.0))
+            if conf <= 0.05:
+                continue
+            sw += conf
+            sx += raw[j]["x"] * conf
+            sy += raw[j]["y"] * conf
         out.append({
             "t": s["t"],
             "x": round(sx / sw, 4) if sw > 0 else s["x"],
@@ -44,7 +46,12 @@ def smooth_samples(raw, window=2):
 
 
 def detect_webcam_box(raw):
-    """Find a small, steady face that stays in a corner across a good share of samples."""
+    """Find a small, steady face that stays in one corner across a good share of ALL samples.
+
+    Using the full sample count (not just frames where some face was found)
+    prevents a single face panning around the frame from being mistaken for a
+    fixed corner webcam.
+    """
     with_faces = [s for s in raw if s.get("faces")]
     if len(with_faces) < 3:
         return None
@@ -53,7 +60,7 @@ def detect_webcam_box(raw):
         for f in s["faces"]:
             cx = f["x"] + f["w"] / 2.0
             cy = f["y"] + f["h"] / 2.0
-            if f["w"] > 0.34 or f["h"] > 0.38:
+            if f["w"] > 0.30 or f["h"] > 0.38 or f["w"] * f["h"] > 0.10:
                 continue
             if cy < 0.55:
                 key = "tl" if cx < 0.5 else "tr"
@@ -71,7 +78,9 @@ def detect_webcam_box(raw):
         if len(faces) > best_count:
             best_count = len(faces)
             best = faces
-    if not best or best_count < max(2, int(0.30 * len(with_faces))):
+    min_corner = max(3, int(round(0.35 * len(raw))))
+    min_with_faces = max(2, int(round(0.50 * len(with_faces))))
+    if not best or best_count < max(min_corner, min_with_faces):
         return None
 
     # keep faces that agree with the median position (steady webcam)
@@ -82,13 +91,14 @@ def detect_webcam_box(raw):
     steady = [f for f in best
               if abs((f["x"] + f["w"] / 2.0) - mx) < 0.12
               and abs((f["y"] + f["h"] / 2.0) - my) < 0.12]
-    if len(steady) < max(2, int(0.25 * len(with_faces))):
+    min_steady = max(2, int(round(0.25 * len(raw))))
+    if len(steady) < min_steady:
         return None
     ws = sorted(f["w"] for f in steady)
     hs = sorted(f["h"] for f in steady)
     mw = ws[len(ws) // 2]
     mh = hs[len(hs) // 2]
-    if mw > 0.33 or mh > 0.37 or mw * mh > 0.12:
+    if mw > 0.30 or mh > 0.37 or mw * mh > 0.10:
         return None
     # expand a little around the face for a natural webcam framing
     pad_x = mw * 0.55
@@ -105,7 +115,7 @@ def main(argv):
         emit({"type": "error", "error": "No video path provided"})
         return 1
     video = argv[1]
-    interval = 1.0
+    interval = 0.5
     max_samples = 600
     i = 2
     while i < len(argv):
@@ -140,11 +150,13 @@ def main(argv):
         cascade = cv2.CascadeClassifier(cascade_path)
         use_face = not cascade.empty() if cascade is not None else False
 
+        # Cover the whole video even when it is longer than interval*max_samples.
+        step = max(interval, duration / float(max_samples))
         times = []
         t = 0.0
         while t < duration and len(times) < max_samples:
             times.append(t)
-            t += interval
+            t += step
         if not times:
             times = [0.0]
 
@@ -188,7 +200,7 @@ def main(argv):
                 emit({"type": "progress", "pct": int((idx + 1) / len(times) * 100)})
         cap.release()
 
-        samples = smooth_samples(raw, 2)
+        samples = smooth_samples(raw, 1)
         webcam_box = detect_webcam_box(raw)
         emit({"type": "complete", "samples": samples, "webcamBox": webcam_box,
               "faceDetector": use_face})

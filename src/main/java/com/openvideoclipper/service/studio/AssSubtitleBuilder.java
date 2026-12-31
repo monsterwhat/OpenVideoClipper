@@ -1,15 +1,34 @@
 package com.openvideoclipper.service.studio;
 
+import com.openvideoclipper.utils.LogUtil;
+
+import java.awt.Font;
+import java.awt.FontMetrics;
+import java.awt.Graphics2D;
+import java.awt.RenderingHints;
+import java.awt.image.BufferedImage;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Generates ASS subtitle files (libass) and SRT sidecars from OVC word
  * timestamps. Caption template behaviour is adapted from Clipmint (MIT,
  * (c) 2026 Bennett Church) and mapped onto libass styles/override tags.
+ *
+ * <p>The wrapped Clipmint editor animates captions on a Canvas. This builder
+ * mirrors the canvas layout rules (per-template font scale, word grouping,
+ * 84% safe width wrapping, active-word scale/colour, keyword alternation,
+ * Highlighter active-word boxes, Marker underline, Neon glow, reveal/slide/
+ * fade/pop entries, emoji pop-in, hook card, CTA pill and progress styling)
+ * using layered ASS events and override tags. Exact Canvas effects libass
+ * cannot reproduce (true rounded Highlighter boxes, blurred Canvas shadows,
+ * sine emoji wiggle) are approximated with the closest ASS primitives.</p>
  */
 public class AssSubtitleBuilder {
 
@@ -44,44 +63,67 @@ public class AssSubtitleBuilder {
     private static class Tpl {
         final String key, name, font;
         final int per;
-        final boolean upper, box, glow, wipe, underline, pill, reveal, dim;
-        final double scale;
-        final int outline;
-        final double shadow;
-        final String hi, hi2;
-        final boolean boxTextBlack;
+        final boolean upper, lower, bold;
+        final double stroke, shadow, scale, activeScale, kwScale, spacing, lineHeight;
+        final boolean box, boxTextBlack, glow, wipe, underline, pill, reveal, dim;
+        final boolean activeColor, altKw, tilt;
+        final String entry, hi, hi2;
 
-        Tpl(String key, String name, String font, int per, boolean upper, int outline, double shadow,
-            double scale, boolean box, boolean glow, boolean wipe, boolean underline, boolean pill,
-            boolean reveal, boolean dim, String hi, String hi2, boolean boxTextBlack) {
-            this.key = key; this.name = name; this.font = font; this.per = per; this.upper = upper;
-            this.outline = outline; this.shadow = shadow; this.scale = scale; this.box = box;
-            this.glow = glow; this.wipe = wipe; this.underline = underline; this.pill = pill;
-            this.reveal = reveal; this.dim = dim; this.hi = hi; this.hi2 = hi2;
-            this.boxTextBlack = boxTextBlack;
+        Tpl(String key, String name, String font, boolean bold, int per, boolean upper, boolean lower,
+            double stroke, double shadow, String entry, double scale, double activeScale, double kwScale,
+            double spacing, double lineHeight, boolean box, boolean boxTextBlack, boolean glow, boolean wipe,
+            boolean underline, boolean pill, boolean reveal, boolean dim, boolean activeColor, boolean altKw,
+            boolean tilt, String hi, String hi2) {
+            this.key = key; this.name = name; this.font = font; this.bold = bold; this.per = per;
+            this.upper = upper; this.lower = lower; this.stroke = stroke; this.shadow = shadow;
+            this.entry = entry; this.scale = scale; this.activeScale = activeScale; this.kwScale = kwScale;
+            this.spacing = spacing; this.lineHeight = lineHeight;
+            this.box = box; this.boxTextBlack = boxTextBlack; this.glow = glow; this.wipe = wipe;
+            this.underline = underline; this.pill = pill; this.reveal = reveal; this.dim = dim;
+            this.activeColor = activeColor; this.altKw = altKw; this.tilt = tilt;
+            this.hi = hi; this.hi2 = hi2;
         }
     }
 
     private static final Map<String, Tpl> TEMPLATES = new LinkedHashMap<>();
     static {
-        TEMPLATES.put("hustle", new Tpl("hustle", "Hustle", "Arial Black", 3, true, 6, 2, 1.0,
-            false, false, true, false, false, false, false, "#ffd600", "#2bff88", false));
-        TEMPLATES.put("bounce", new Tpl("bounce", "Bounce", "Impact", 2, true, 8, 3, 1.12,
-            false, false, true, false, false, false, false, "#ffe600", "#39ff6a", false));
-        TEMPLATES.put("highlight", new Tpl("highlight", "Highlighter", "Arial Black", 3, true, 4, 0, 1.0,
-            true, false, false, false, false, false, false, "#a6ff00", "#ff6a3d", true));
-        TEMPLATES.put("neon", new Tpl("neon", "Neon", "Segoe UI", 3, false, 5, 0, 1.0,
-            false, true, true, false, false, false, false, "#00e5ff", "#ff3df0", false));
-        TEMPLATES.put("deepdive", new Tpl("deepdive", "Deep Dive", "Segoe UI", 6, false, 4, 2, 0.86,
-            false, false, true, false, false, false, true, "#6ef3ff", "#ffd23f", false));
-        TEMPLATES.put("karaoke", new Tpl("karaoke", "Karaoke", "Arial", 5, false, 5, 1, 0.9,
-            false, false, true, false, false, false, false, "#19e08a", "#ffd23f", false));
-        TEMPLATES.put("cinema", new Tpl("cinema", "Cinema", "Impact", 3, true, 3, 3, 1.35,
-            false, false, false, false, false, true, false, "#ffcc33", "#ff5a36", false));
-        TEMPLATES.put("marker", new Tpl("marker", "Marker", "Comic Sans MS", 3, false, 4, 1, 1.0,
-            false, false, false, true, false, false, false, "#ffe14d", "#ff4d6d", false));
-        TEMPLATES.put("clean", new Tpl("clean", "Clean", "Segoe UI", 7, false, 10, 0, 0.78,
-            false, false, true, false, true, false, false, "#ffe14d", "#7dffb2", false));
+        // Mirrors TEMPLATES in vendored studio/app.js (v1.9.2).
+        TEMPLATES.put("hustle", new Tpl("hustle", "Hustle", "Arial Black", true, 3, true, false,
+            0.20, 0.06, "pop", 1.0, 0.10, 0, 0, 1.2,
+            false, false, false, false, false, false, false, false, true, true, false,
+            "#ffd600", "#2bff88"));
+        TEMPLATES.put("bounce", new Tpl("bounce", "Bounce", "Impact", false, 2, true, false,
+            0.24, 0.09, "pop", 1.12, 0.16, 0.10, 0, 1.2,
+            false, false, false, false, false, false, false, false, true, true, true,
+            "#ffe600", "#39ff6a"));
+        TEMPLATES.put("highlight", new Tpl("highlight", "Highlighter", "Arial Black", true, 3, true, false,
+            0.13, 0, "pop", 1.0, 0.06, 0, 0, 1.2,
+            true, true, false, false, false, false, false, false, false, false, false,
+            "#a6ff00", "#ff6a3d"));
+        TEMPLATES.put("neon", new Tpl("neon", "Neon", "Segoe UI", true, 3, false, false,
+            0, 0.03, "fade", 1.0, 0.06, 0, 0, 1.2,
+            false, false, true, false, false, false, false, false, true, false, false,
+            "#00e5ff", "#ff3df0"));
+        TEMPLATES.put("deepdive", new Tpl("deepdive", "Deep Dive", "Segoe UI", true, 6, false, true,
+            0, 0.05, "slide", 0.86, 0, 0, 0, 1.22,
+            false, false, false, false, false, false, false, true, true, false, false,
+            "#6ef3ff", "#ffd23f"));
+        TEMPLATES.put("karaoke", new Tpl("karaoke", "Karaoke", "Arial", true, 5, false, false,
+            0.16, 0, "fade", 0.9, 0, 0, 0, 1.2,
+            false, false, false, true, false, false, false, false, false, false, false,
+            "#19e08a", "#ffd23f"));
+        TEMPLATES.put("cinema", new Tpl("cinema", "Cinema", "Arial Narrow", true, 3, true, false,
+            0, 0.08, "none", 1.35, 0, 0, 0.04, 1.0,
+            false, false, false, false, false, false, true, false, false, false, false,
+            "#ffcc33", "#ff5a36"));
+        TEMPLATES.put("marker", new Tpl("marker", "Marker", "Comic Sans MS", true, 3, false, false,
+            0.14, 0, "pop", 1.0, 0.08, 0, 0, 1.2,
+            false, false, false, false, true, false, false, false, false, false, false,
+            "#ffe14d", "#ff4d6d"));
+        TEMPLATES.put("clean", new Tpl("clean", "Clean", "Segoe UI", true, 7, false, false,
+            0, 0, "fade", 0.78, 0, 0, 0, 1.3,
+            false, false, false, false, false, true, false, false, true, false, false,
+            "#ffe14d", "#7dffb2"));
     }
 
     public static List<String> templateKeys() {
@@ -99,7 +141,90 @@ public class AssSubtitleBuilder {
         return t.name;
     }
 
-    private record Group(double start, double end, List<Word> words) {}
+    private static class CWord {
+        final String raw;
+        final String display;
+        final String norm;
+        final double start, end;
+        final int globalIndex;
+        boolean keyword;
+        String keywordColor = "";
+        String emoji;
+        CWord(String raw, String display, String norm, double start, double end, int globalIndex) {
+            this.raw = raw; this.display = display; this.norm = norm;
+            this.start = start; this.end = end; this.globalIndex = globalIndex;
+        }
+    }
+
+    private static class Group {
+        final int index;
+        final List<CWord> words = new ArrayList<>();
+        double showStart, showEnd;
+        Group(int index) { this.index = index; }
+        double start() { return words.get(0).start; }
+        double end() { return words.get(words.size() - 1).end; }
+    }
+
+    private interface TextMetrics {
+        double width(String font, boolean bold, int size, String text, double spacingPx);
+        void close();
+    }
+
+    private static final class AwtMetrics implements TextMetrics {
+        private final Graphics2D g;
+        private final Map<String, FontMetrics> cache = new LinkedHashMap<>();
+
+        AwtMetrics() {
+            BufferedImage img = new BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB);
+            g = img.createGraphics();
+            g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+        }
+
+        private FontMetrics fm(String family, boolean bold, int size) {
+            String key = family + "|" + bold + "|" + size;
+            FontMetrics out = cache.get(key);
+            if (out == null) {
+                g.setFont(new Font(family, bold ? Font.BOLD : Font.PLAIN, Math.max(1, size)));
+                out = g.getFontMetrics();
+                cache.put(key, out);
+            }
+            return out;
+        }
+
+        @Override
+        public double width(String font, boolean bold, int size, String text, double spacingPx) {
+            if (text == null || text.isEmpty()) return 0;
+            double w = fm(font, bold, size).stringWidth(text);
+            if (spacingPx != 0) w += spacingPx * Math.max(0, text.length() - 1);
+            return w;
+        }
+
+        @Override
+        public void close() {
+            g.dispose();
+        }
+    }
+
+    private static final class EstMetrics implements TextMetrics {
+        @Override
+        public double width(String font, boolean bold, int size, String text, double spacingPx) {
+            if (text == null || text.isEmpty()) return 0;
+            double factor = "Impact".equalsIgnoreCase(font) ? 0.48 : 0.58;
+            return text.length() * size * factor + spacingPx * Math.max(0, text.length() - 1);
+        }
+        @Override
+        public void close() {}
+    }
+
+    private static TextMetrics openMetrics() {
+        try {
+            return new AwtMetrics();
+        } catch (Exception e) {
+            LogUtil.warn("[AssSubtitleBuilder] AWT font metrics unavailable; using estimated caption widths: "
+                + e.getMessage());
+            return new EstMetrics();
+        }
+    }
 
     public static Result build(int width, int height, double clipStart, double clipEnd,
                                List<Word> words, Options opt) {
@@ -108,172 +233,724 @@ public class AssSubtitleBuilder {
             TEMPLATES.get("hustle"));
         double outDur = Math.max(0.1, clipEnd - clipStart);
         boolean upper = opt.upper != null ? opt.upper : tpl.upper;
+        boolean lower = !upper && tpl.lower;
         String hi = validColor(opt.hi, tpl.hi);
         String hi2 = validColor(opt.hi2, tpl.hi2);
         String fg = validColor(opt.fg, "#ffffff");
-        int fontSize = (int) Math.max(24, Math.min(height * 0.2, Math.min(width, height) * 0.072 * tpl.scale * (opt.size / 100.0)));
-        int marginH = (int) Math.max(20, width * 0.05);
 
-        List<Word> clipWords = new ArrayList<>();
+        List<CWord> clipWords = new ArrayList<>();
         if (words != null) {
+            Set<String> kwSet = new HashSet<>();
+            if (opt.keywordList != null) {
+                for (String k : opt.keywordList) {
+                    String n = normalizeWord(k);
+                    if (!n.isEmpty()) kwSet.add(n);
+                }
+            }
+            Map<String, String> emojiLookup = new LinkedHashMap<>();
+            if (opt.emojiMap != null) {
+                for (Map.Entry<String, String> e : opt.emojiMap.entrySet()) {
+                    String n = normalizeWord(e.getKey());
+                    if (!n.isEmpty() && e.getValue() != null && !e.getValue().isBlank()) {
+                        emojiLookup.put(n, e.getValue());
+                    }
+                }
+            }
             for (int i = 0; i < words.size(); i++) {
                 Word w = words.get(i);
-                double mid = (w.start() + w.end()) / 2.0;
-                if (mid < clipStart - 0.05 || mid > clipEnd + 0.05) continue;
+                if (w.end() <= clipStart || w.start() >= clipEnd) continue;
                 String editKey = String.valueOf(w.globalIndex() >= 0 ? w.globalIndex() : i);
-                String text = opt.wordEdits != null && opt.wordEdits.containsKey(editKey)
+                String edited = opt.wordEdits != null && opt.wordEdits.containsKey(editKey)
                     ? opt.wordEdits.get(editKey) : w.word();
-                if (text == null || text.isBlank()) continue;
-                clipWords.add(new Word(text, w.start(), w.end(), w.globalIndex()));
+                if (edited == null || edited.isBlank()) continue;
+                String trimmed = edited.trim();
+                String display = upper ? trimmed.toUpperCase(Locale.ROOT)
+                    : (lower ? trimmed.toLowerCase(Locale.ROOT) : trimmed);
+                String norm = normalizeWord(trimmed);
+                CWord cw = new CWord(trimmed, display, norm, w.start(), w.end(), w.globalIndex());
+                boolean numeric = !norm.isEmpty() && norm.matches("\\d+");
+                cw.keyword = opt.keywords && !norm.isEmpty() && (kwSet.contains(norm) || numeric);
+                if (opt.emojis && emojiLookup.containsKey(norm)) cw.emoji = emojiLookup.get(norm);
+                clipWords.add(cw);
             }
-        }
-        List<Group> groups = groupWords(clipWords, clipStart, clipEnd, tpl.per);
-
-        StringBuilder ass = new StringBuilder();
-        ass.append("[Script Info]\n");
-        ass.append("ScriptType: v4.00+\n");
-        ass.append("PlayResX: ").append(width).append("\n");
-        ass.append("PlayResY: ").append(height).append("\n");
-        ass.append("WrapStyle: 0\n");
-        ass.append("ScaledBorderAndShadow: yes\n\n");
-        ass.append("[V4+ Styles]\n");
-        ass.append("Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, ")
-           .append("Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, ")
-           .append("Alignment, MarginL, MarginR, MarginV, Encoding\n");
-
-        String primary = tpl.wipe ? hi : fg;
-        if (tpl.boxTextBlack) primary = "#000000";
-        String secondary = tpl.wipe ? fg : primary;
-        String outlineColour = tpl.glow ? hi : (tpl.box ? (opt.hi != null ? hi : tpl.hi) : "#000000");
-        if (tpl.pill) outlineColour = "#000000";
-        String outline = assColour(outlineColour, tpl.pill ? "70" : "00");
-        int borderStyle = (tpl.box || tpl.pill) ? 3 : 1;
-        int outlinePx = (tpl.box || tpl.pill) ? (int) Math.round(fontSize * 0.32) : Math.max(2, tpl.outline);
-        int shadowPx = (int) Math.round(tpl.shadow * 10);
-        if (tpl.glow) { outlinePx = Math.max(3, tpl.outline); shadowPx = 0; }
-
-        appendStyle(ass, "Caption", tpl.font, fontSize,
-            assColour(primary, "00"), assColour(secondary, "00"), outline, "&H80000000",
-            !tpl.glow, tpl.underline, borderStyle, outlinePx, shadowPx, 5, marginH);
-        appendStyle(ass, "Hook", "Arial Black", (int) Math.round(fontSize * 1.05),
-            assColour("#ffffff", "00"), assColour("#ffffff", "00"), assColour(hi, "00"), "&H80000000",
-            true, false, 3, (int) Math.round(fontSize * 0.28), 0, 8, marginH);
-        appendStyle(ass, "CTA", "Arial Black", (int) Math.round(fontSize * 0.72),
-            assColour("#0b0b0b", "00"), assColour("#0b0b0b", "00"), assColour(validColor(opt.ctaColor, hi), "00"),
-            "&H80000000", true, false, 3, (int) Math.round(fontSize * 0.26), 0, 2, marginH);
-        ass.append("\n[Events]\n");
-        ass.append("Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n");
-
-        int posY = (int) Math.round(height * (Math.max(10, Math.min(95, opt.pos)) / 100.0));
-        int cx = width / 2;
-
-        // Hook title (first 3.2s max)
-        if (opt.hook && opt.hookText != null && !opt.hookText.isBlank()) {
-            double hookEnd = Math.min(outDur, 3.2);
-            String hookTxt = escapeAss(opt.hookText.trim().toUpperCase(Locale.ROOT));
-            ass.append("Dialogue: 0,").append(assTime(0)).append(",").append(assTime(hookEnd))
-               .append(",Hook,,0,0,0,,{\\an8\\pos(").append(cx).append(",")
-               .append((int) Math.round(height * 0.10)).append(")\\fad(140,180)\\fscx88\\fscy88\\t(0,140,\\fscx100\\fscy100)}")
-               .append(hookTxt).append("\n");
-        }
-
-        // CTA (last 2.4s)
-        if (opt.cta && opt.ctaText != null && !opt.ctaText.isBlank() && outDur > 0.5) {
-            double ctaStart = Math.max(0, outDur - 2.4);
-            String ctaTxt = escapeAss(opt.ctaText.trim());
-            ass.append("Dialogue: 0,").append(assTime(ctaStart)).append(",").append(assTime(outDur))
-               .append(",CTA,,0,0,0,,{\\an2\\pos(").append(cx).append(",")
-               .append((int) Math.round(height * 0.86)).append(")\\fad(160,120)\\fscx80\\fscy80\\t(0,160,\\fscx100\\fscy100)}")
-               .append(ctaTxt).append("\n");
-        }
-
-        // Caption groups
-        String mainFont = tpl.font;
-        for (Group g : groups) {
-            double gs = Math.max(0, g.start - clipStart);
-            double ge = Math.min(outDur, g.end - clipStart);
-            if (ge <= gs) continue;
-            StringBuilder text = new StringBuilder();
-            if (tpl.reveal) text.append("{\\fad(120,80)}");
-            double wStart = gs;
-            for (int wi = 0; wi < g.words.size(); wi++) {
-                Word w = g.words.get(wi);
-                double ws = Math.max(gs, w.start - clipStart);
-                double we = Math.min(ge, w.end - clipStart);
-                if (we <= ws) we = Math.min(ge, ws + 0.08);
-                long cs = Math.max(4, Math.round((we - ws) * 100));
-                long off = Math.max(0, Math.round((ws - gs) * 1000));
-                String display = upper ? w.word().toUpperCase(Locale.ROOT) : w.word();
-                String norm = normalizeWord(w.word());
-                boolean isKeyword = opt.keywords && !norm.isEmpty() && matchesKeyword(norm, opt.keywordList);
-                String wordColor = isKeyword ? hi2 : null;
-                if (wi > 0) text.append(' ');
-                text.append("{\\fscx100\\fscy100");
-                if (wordColor != null && !tpl.wipe) text.append("\\1c").append(assColourBgr(wordColor));
-                if (wordColor != null && tpl.wipe) text.append("\\1c").append(assColourBgr(wordColor));
-                if (tpl.underline) text.append("\\u1");
-                // active-word pop/scale using absolute times relative to group start
-                text.append("\\t(").append(off).append(",").append(off + 90)
-                    .append(",\\fscx").append(Math.round(100 * (tpl.scale > 1.05 ? 1.22 : 1.14)))
-                    .append("\\fscy").append(Math.round(100 * (tpl.scale > 1.05 ? 1.22 : 1.14))).append(")");
-                text.append("\\t(").append(off + 90).append(",").append(off + 210).append(",\\fscx100\\fscy100)");
-                text.append("\\kf").append(cs).append("}");
-                text.append(escapeAss(display));
-                if (opt.emojis && !norm.isEmpty() && opt.emojiMap != null && opt.emojiMap.containsKey(norm)) {
-                    text.append("{\\k0\\fnSegoe UI Emoji}").append(opt.emojiMap.get(norm))
-                        .append("{\\fn").append(mainFont).append("}");
+            // Match Clipmint's emoji cadence: one occurrence per emoji, spaced >4s, capped by clip length.
+            int maxEmoji = Math.max(1, (int) Math.round(outDur / 7.0));
+            Set<String> usedEmoji = new HashSet<>();
+            double lastEmoji = -9;
+            int emojiCount = 0;
+            for (CWord cw : clipWords) {
+                if (cw.emoji == null) continue;
+                if (emojiCount >= maxEmoji || cw.start - lastEmoji <= 4 || !usedEmoji.add(cw.emoji)) {
+                    cw.emoji = null;
+                } else {
+                    lastEmoji = cw.start;
+                    emojiCount++;
                 }
-                wStart = we;
             }
-            String fade = tpl.reveal ? "" : "\\fad(60,60)";
-            ass.append("Dialogue: 0,").append(assTime(gs)).append(",").append(assTime(ge))
-               .append(",Caption,,0,0,0,,{\\an5\\pos(").append(cx).append(",").append(posY).append(")")
-               .append(fade).append("}").append(text).append("\n");
         }
 
-        String srt = buildSrt(groups, clipStart, clipEnd, upper);
-        return new Result(ass.toString(), srt, groups.size());
+        List<Group> groups = groupWords(clipWords, tpl.per);
+        for (int gi = 0; gi < groups.size(); gi++) {
+            Group g = groups.get(gi);
+            double gs = Math.max(0, g.start() - clipStart);
+            double rawEnd = g.end() - clipStart;
+            double nextStart = gi + 1 < groups.size()
+                ? Math.max(0, groups.get(gi + 1).start() - clipStart) : rawEnd + 0.5;
+            g.showStart = gs;
+            g.showEnd = Math.min(outDur, Math.min(nextStart, rawEnd + 0.7));
+            if (g.showEnd <= g.showStart + 0.02) g.showEnd = Math.min(outDur, g.showStart + 0.08);
+        }
+
+        // Canvas font size (px in the output frame). libass/FreeType renders these
+        // system fonts smaller than Java AWT/browser metrics on this stack, so the
+        // ASS style size is compensated per family while layout uses the Canvas
+        // size as the width proxy.
+        int baseSize = (int) Math.round(width * 0.088 * (Math.max(1, opt.size) / 100.0) * tpl.scale);
+        baseSize = Math.max(18, baseSize);
+        int assSize = assFontSize(baseSize, tpl.font, tpl.bold);
+        int marginH = (int) Math.round(width * 0.08);
+        int marginV = (int) Math.round(height * 0.04);
+        int posY = (int) Math.round(height * (Math.max(10, Math.min(95, opt.pos)) / 100.0));
+
+        TextMetrics metrics = openMetrics();
+        try {
+            StringBuilder ass = new StringBuilder();
+            ass.append("[Script Info]\n");
+            ass.append("ScriptType: v4.00+\n");
+            ass.append("PlayResX: ").append(width).append("\n");
+            ass.append("PlayResY: ").append(height).append("\n");
+            ass.append("WrapStyle: 2\n");
+            ass.append("ScaledBorderAndShadow: yes\n\n");
+            ass.append("[V4+ Styles]\n");
+            ass.append("Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, ")
+               .append("Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, ")
+               .append("Alignment, MarginL, MarginR, MarginV, Encoding\n");
+
+            int outlinePx = tpl.stroke > 0 ? Math.max(1, (int) Math.round(baseSize * tpl.stroke * 0.5)) : 0;
+            int shadowPx = (int) Math.round(baseSize * tpl.shadow);
+            if (tpl.pill) { outlinePx = 0; shadowPx = 0; }
+            String captionPrimary = tpl.wipe ? hi : fg;
+            String captionSecondary = tpl.wipe ? fg : fg;
+            appendStyle(ass, "Caption", tpl.font, assSize,
+                assColour(captionPrimary, "00"), assColour(captionSecondary, "00"),
+                assColour("#000000", "00"), "&H73000000", tpl.bold, false,
+                1, outlinePx, shadowPx, 5, marginH, marginH, marginV);
+            appendStyle(ass, "Box", tpl.font, assSize,
+                assColour("#000000", "00"), assColour("#000000", "00"),
+                assColour(hi, "00"), "&H73000000", tpl.bold, false,
+                3, Math.max(2, (int) Math.round(baseSize * 0.28)), 0, 5, marginH, marginH, marginV);
+
+            int hookSize = Math.max(16, (int) Math.round(width * 0.062));
+            appendStyle(ass, "Hook", "Arial Black", assFontSize(hookSize, "Arial Black", true),
+                assColour("#0b0b0b", "00"), assColour("#0b0b0b", "00"),
+                assColour("#000000", "00"), "&H00000000", true, false,
+                1, 0, 0, 5, marginH, marginH, marginV);
+            int ctaSize = Math.max(14, (int) Math.round(width * 0.05));
+            appendStyle(ass, "CTA", "Segoe UI", assFontSize(ctaSize, "Segoe UI", true),
+                assColour("#0b0b0b", "00"), assColour("#0b0b0b", "00"),
+                assColour("#000000", "00"), "&H00000000", true, false,
+                1, 0, 0, 5, marginH, marginH, marginV);
+            ass.append("\n[Events]\n");
+            ass.append("Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n");
+
+            // ---- Hook title (first 3.2s, matches Canvas drawHook) ----
+            if (opt.hook && opt.hookText != null && !opt.hookText.isBlank()) {
+                double hookEnd = Math.min(outDur, 3.2);
+                renderHook(ass, metrics, width, height, hookEnd, opt.hookText.trim(), hi, hookSize);
+            }
+            // ---- CTA pill (last 2.4s, matches Canvas drawBrand) ----
+            if (opt.cta && opt.ctaText != null && !opt.ctaText.isBlank() && outDur > 0.5) {
+                double ctaStart = Math.max(0, outDur - 2.4);
+                renderCta(ass, metrics, width, height, outDur, ctaStart, opt.ctaText.trim(),
+                    validColor(opt.ctaColor, hi), ctaSize);
+            }
+
+            // ---- Caption groups ----
+            int dialogueGroups = 0;
+            for (int gi = 0; gi < groups.size(); gi++) {
+                Group g = groups.get(gi);
+                if (g.showEnd <= g.showStart) continue;
+                if (tpl.wipe) {
+                    renderKaraokeGroup(ass, metrics, width, height, clipStart, outDur, g, tpl,
+                        baseSize, fg, hi, hi2, marginH, marginV, posY);
+                } else {
+                    renderGroup(ass, metrics, width, height, clipStart, outDur, g, tpl,
+                        baseSize, fg, hi, hi2, marginH, marginV, posY, gi);
+                }
+                dialogueGroups++;
+            }
+
+            String srt = buildSrt(groups, clipStart, clipEnd);
+            return new Result(ass.toString(), srt, dialogueGroups);
+        } finally {
+            metrics.close();
+        }
     }
 
-    /** Groups words into caption lines like Clipmint: per words, line break also on gaps/limits. */
-    private static List<Group> groupWords(List<Word> words, double clipStart, double clipEnd, int per) {
+    private static void renderHook(StringBuilder ass, TextMetrics metrics, int W, int H,
+                                   double hookEnd, String text, String hi, int size) {
+        String upper = text.toUpperCase(Locale.ROOT);
+        List<String> lines = wrapText(metrics, "Arial Black", true, size,
+            upper, W * 0.78, 0);
+        double maxW = 0;
+        for (String l : lines) maxW = Math.max(maxW, metrics.width("Arial Black", true, size, l, 0));
+        int lineH = (int) Math.round(size * 1.18);
+        int boxH = lines.size() * lineH + (int) Math.round(size * 0.9);
+        int boxW = (int) Math.round(maxW + size * 1.4);
+        if (boxW > W * 0.92) {
+            int shrunk = Math.max(12, (int) Math.floor(size * (W * 0.92) / boxW));
+            if (shrunk < size) {
+                size = shrunk;
+                lines = wrapText(metrics, "Arial Black", true, size, upper, W * 0.78, 0);
+                maxW = 0;
+                for (String l : lines) maxW = Math.max(maxW, metrics.width("Arial Black", true, size, l, 0));
+                lineH = (int) Math.round(size * 1.18);
+                boxH = lines.size() * lineH + (int) Math.round(size * 0.9);
+                boxW = (int) Math.round(maxW + size * 1.4);
+            }
+        }
+        int cx = W / 2;
+        int cy = (int) Math.round(H * 0.13 + boxH / 2.0);
+        int radius = (int) Math.round(size * 0.4);
+        double deg = -1.43;
+        // White rounded card + accent underline bar.
+        String whitePath = roundedRectPath(cx - boxW / 2.0, cy - boxH / 2.0, boxW, boxH, radius);
+        shapeEvent(ass, 0, 0, hookEnd, whitePath, "#ffffff", "00", hookEnd >= 3.2 ? 400 : 0);
+        int barH = Math.max(2, (int) Math.round(size * 0.22));
+        String accentPath = roundedRectPath(cx - boxW / 2.0, cy + boxH / 2.0 - barH,
+            boxW, barH, Math.max(1, (int) Math.round(size * 0.1)));
+        shapeEvent(ass, 0, 0, hookEnd, accentPath, hi, "00", hookEnd >= 3.2 ? 400 : 0);
+        String txt = String.join("\n", lines);
+        String tags = "{\\an5\\pos(" + cx + "," + cy + ")\\frz" + fmt1(deg)
+            + "\\fs" + assFontSize(size, "Arial Black", true)
+            + "\\fscx70\\fscy70\\t(0,260,\\fscx100\\fscy100)"
+            + "\\fad(120," + (hookEnd >= 3.2 ? 400 : 0) + ")}";
+        ass.append("Dialogue: 2,").append(assTime(0)).append(",").append(assTime(hookEnd))
+           .append(",Hook,,0,0,0,,").append(tags).append(escapeAss(txt)).append("\n");
+    }
+
+    private static void renderCta(StringBuilder ass, TextMetrics metrics, int W, int H,
+                                  double outDur, double start, String text, String color, int size) {
+        double tw = metrics.width("Segoe UI", true, size, text, 0);
+        double maxTextW = W * 0.84;
+        if (tw > maxTextW) {
+            size = Math.max(10, (int) Math.floor(size * maxTextW / tw));
+            tw = metrics.width("Segoe UI", true, size, text, 0);
+        }
+        int boxW = (int) Math.round(tw + size * 1.6);
+        int boxH = (int) Math.round(size * 2.0);
+        int cx = W / 2;
+        int cy = (int) Math.round(H * 0.86);
+        String path = roundedRectPath(cx - boxW / 2.0, cy - boxH / 2.0, boxW, boxH, boxH / 2.0);
+        shapeEvent(ass, 0, start, outDur, path, color, "00", 0);
+        String tags = "{\\an5\\move(" + cx + "," + (cy + (int) Math.round(H * 0.08)) + ","
+            + cx + "," + cy + ",0,400)\\fs" + assFontSize(size, "Segoe UI", true) + "\\fad(250,0)}";
+        ass.append("Dialogue: 2,").append(assTime(start)).append(",").append(assTime(outDur))
+           .append(",CTA,,0,0,0,,").append(tags).append(escapeAss(text)).append("\n");
+    }
+
+    private static void renderKaraokeGroup(StringBuilder ass, TextMetrics metrics, int W, int H,
+                                           double clipStart, double outDur, Group g, Tpl tpl,
+                                           int size, String fg, String hi, String hi2,
+                                           int marginH, int marginV, int posY) {
+        double gs = g.showStart, ge = g.showEnd;
+        double cy = clampY(posY, 1, size * tpl.lineHeight, H, marginV);
+        double space = metrics.width(tpl.font, tpl.bold, size, " ", 0) + size * tpl.activeScale * 1.3;
+        space = Math.max(space, size * 0.28);
+        double maxW = W * 0.84;
+        List<List<CWord>> lines = layoutLines(metrics, g.words, tpl, size, space, maxW);
+        int lh = (int) Math.round(size * tpl.lineHeight);
+        double cyAdj = clampBlockY(cy, lines.size(), lh, H, marginV);
+        int wIndex = 0;
+        int prevCursorCs = 0;
+        StringBuilder text = new StringBuilder();
+        for (int li = 0; li < lines.size(); li++) {
+            for (CWord cw : lines.get(li)) {
+                double ws = Math.max(gs, cw.start - clipStart);
+                double we = Math.min(ge, Math.max(ws + 0.08, cw.end - clipStart));
+                int startCs = (int) Math.round((Math.max(0, ws - gs)) * 100);
+                int gap = Math.max(0, startCs - prevCursorCs);
+                int dur = Math.max(4, (int) Math.round((we - ws) * 100));
+                // A visible space consumes the inter-word gap so the karaoke wipe
+                // stays aligned with each word's real timing; on a line break the
+                // trailing space is invisible before \N.
+                if (wIndex > 0) {
+                    text.append("{\\kf").append(gap).append("} ");
+                }
+                if (li > 0 && wIndex > 0 && lines.get(li).get(0) == cw) {
+                    text.append("\\N");
+                }
+                String colorTag = cw.keyword
+                    ? "\\1c" + assColourBgr(hi2) + "\\2c" + assColourBgr(hi2)
+                    : "\\1c" + assColourBgr(hi) + "\\2c" + assColourBgr(fg);
+                text.append("{").append(colorTag).append("\\kf").append(dur).append("}").append(escapeAss(cw.display));
+                prevCursorCs = startCs + dur;
+                wIndex++;
+            }
+        }
+        int fade = "fade".equals(tpl.entry) ? 150 : 0;
+        String tags = "{\\an5\\pos(" + (W / 2) + "," + (int) Math.round(cyAdj) + ")\\fad(" + fade + ",0)}";
+        ass.append("Dialogue: 2,").append(assTime(gs)).append(",").append(assTime(ge))
+           .append(",Caption,,0,0,0,,").append(tags).append(text).append("\n");
+        emitEmoji(ass, W, size, lh, g, gs, ge, cyAdj, lines.size(), tpl, clipStart);
+    }
+
+    private static void renderGroup(StringBuilder ass, TextMetrics metrics, int W, int H,
+                                    double clipStart, double outDur, Group g, Tpl tpl,
+                                    int size, String fg, String hi, String hi2,
+                                    int marginH, int marginV, int posY, int groupIndex) {
+        double gs = g.showStart, ge = g.showEnd;
+        double cy = clampY(posY, 1, size * tpl.lineHeight, H, marginV);
+        double space = Math.max(metrics.width(tpl.font, tpl.bold, size, " ", 0), size * 0.28)
+            + size * tpl.activeScale * 1.3;
+        double maxW = W * 0.84;
+
+        // Fit oversized lines/words inside the safe width.
+        int localSize = size;
+        List<List<CWord>> lines = layoutLines(metrics, g.words, tpl, localSize, space, maxW);
+        double maxLineW = maxLineWidth(metrics, lines, tpl, localSize, space);
+        if (maxLineW > maxW && maxLineW > 0) {
+            double fit = maxW / maxLineW;
+            int shrunk = Math.max(12, (int) Math.floor(localSize * fit));
+            if (shrunk < localSize) {
+                localSize = shrunk;
+                space = Math.max(metrics.width(tpl.font, tpl.bold, localSize, " ", 0), localSize * 0.28)
+                    + localSize * tpl.activeScale * 1.3;
+                lines = layoutLines(metrics, g.words, tpl, localSize, space, maxW);
+            }
+        }
+        size = localSize;
+        int lh = (int) Math.round(size * tpl.lineHeight);
+        double cyAdj = clampBlockY(cy, lines.size(), lh, H, marginV);
+        double tiltRad = tpl.tilt ? (((groupIndex % 3) - 1) * 0.035) : 0.0;
+        double tiltDeg = Math.toDegrees(tiltRad);
+
+        // Pre-compute word widths/centres and keyword alternation colours.
+        List<List<Double>> mws = new ArrayList<>();
+        List<List<Double>> centers = new ArrayList<>();
+        int kwIdx = 0;
+        Map<CWord, String> kwColor = new LinkedHashMap<>();
+        for (CWord cw : g.words) {
+            if (cw.keyword) {
+                String c = tpl.altKw && (kwIdx++ % 2 == 1) ? hi : hi2;
+                kwColor.put(cw, c);
+            }
+        }
+        for (int li = 0; li < lines.size(); li++) {
+            List<CWord> line = lines.get(li);
+            List<Double> lineMw = new ArrayList<>();
+            double lineW = 0;
+            for (CWord cw : line) {
+                double mw = metrics.width(tpl.font, tpl.bold, size, cw.display, size * tpl.spacing)
+                    * widthScale(tpl);
+                lineMw.add(mw);
+                lineW += mw + space;
+            }
+            lineW = Math.max(0, lineW - space);
+            double x = W / 2.0 - lineW / 2.0;
+            List<Double> lineCenters = new ArrayList<>();
+            for (double mw : lineMw) {
+                lineCenters.add(x + mw / 2.0);
+                x += mw + space;
+            }
+            mws.add(lineMw);
+            centers.add(lineCenters);
+        }
+
+        // Clean pill behind the whole group.
+        if (tpl.pill) {
+            double pillW = Math.max(maxLineWidth(metrics, lines, tpl, size, space) + size * 1.2, size);
+            double pillH = lines.size() * lh + size * 0.55;
+            double firstY = cyAdj - (lines.size() - 1) * lh / 2.0;
+            double top = firstY - lh / 2.0 - size * 0.28;
+            String path = roundedRectPath((W - pillW) / 2.0, top, pillW, pillH, size * 0.35);
+            shapeEvent(ass, 0, gs, ge, path, "#000000", "61", 0);
+        }
+
+        // Emoji above the line (first emoji word in group).
+        int emojiIndex = -1;
+        for (int i = 0; i < g.words.size(); i++) {
+            if (g.words.get(i).emoji != null) { emojiIndex = i; break; }
+        }
+        double emojiX = W / 2.0;
+        double emojiY = cyAdj - (lines.size() - 1) * lh / 2.0 - lh * 0.55 - size * 0.95;
+        if (emojiIndex >= 0) {
+            CWord em = g.words.get(emojiIndex);
+            double es = Math.max(gs, em.start - clipStart - 0.05);
+            if (es < ge) {
+                String tags = "{\\an5\\pos(" + (int) Math.round(emojiX) + "," + (int) Math.round(emojiY)
+                    + ")\\fnSegoe UI Emoji\\fs" + assFontSize((int) Math.round(size * 1.6), "Segoe UI", true)
+                    + "\\bord0\\shad0\\fscx80\\fscy80\\t(0,200,\\fscx100\\fscy100)\\frz-4\\fad(80,0)}";
+                ass.append("Dialogue: 3,").append(assTime(es)).append(",").append(assTime(ge))
+                   .append(",Caption,,0,0,0,,").append(tags).append(escapeAss(em.emoji)).append("\n");
+            }
+        }
+
+        int wi = 0;
+        for (int li = 0; li < lines.size(); li++) {
+            List<CWord> line = lines.get(li);
+            double yBase = cyAdj - (lines.size() - 1) * lh / 2.0 + li * lh;
+            for (int k = 0; k < line.size(); k++, wi++) {
+                CWord cw = line.get(k);
+                double x = centers.get(li).get(k);
+                double[] tp = tiltPoint(x, yBase, W / 2.0, cyAdj, tiltRad);
+                double tx = tp[0], ty = tp[1];
+                double ws = Math.max(gs, cw.start - clipStart);
+                double we = Math.min(ge, Math.max(ws + 0.08, cw.end - clipStart));
+                double activeStart = Math.max(gs, ws);
+                double activeEnd = Math.min(ge, we);
+                String baseColor = cw.keyword ? kwColor.getOrDefault(cw, hi2) : fg;
+                String activeColor = cw.keyword ? kwColor.getOrDefault(cw, hi2)
+                    : (tpl.activeColor ? hi : (tpl.box ? hi : baseColor));
+                boolean hasActive = tpl.box || tpl.activeColor || tpl.activeScale > 0;
+                double baseScale = cw.keyword && tpl.kwScale > 0 ? 1.0 + tpl.kwScale : 1.0;
+
+                if (tpl.reveal) {
+                    // Cinema: words appear as they are spoken with a pop-in.
+                    double start = ws;
+                    if (start < ge) {
+                        double xs = widthScale(tpl);
+                        int scXPct = (int) Math.round(baseScale * 50 * xs);
+                        int scYPct = (int) Math.round(baseScale * 50);
+                        int endXPct = (int) Math.round(baseScale * 100 * xs);
+                        int endYPct = (int) Math.round(baseScale * 100);
+                        String tags = baseTags(tx, ty, tiltDeg, tpl, size,
+                            "\\fscx" + scXPct + "\\fscy" + scYPct
+                                + "\\t(0,180,\\fscx" + endXPct + "\\fscy" + endYPct + ")"
+                                + "\\fad(80,0)\\1c" + assColourBgr(baseColor));
+                        emitWord(ass, 2, start, ge, tags, cw.display);
+                    }
+                    continue;
+                }
+
+                // Marker underline for spoken keywords (Canvas draws it from word start).
+                if (tpl.underline && cw.keyword && ws < ge) {
+                    double mw = mws.get(li).get(k);
+                    String path = markerUnderlinePath(tx - mw / 2.0, ty + size * 0.55, mw, size * 0.11, size * 0.06);
+                    shapeEvent(ass, 0, Math.max(gs, ws), ge, path, hi2, "00", 0);
+                }
+
+                if (!hasActive) {
+                    if (tpl.dim && ws > gs) {
+                        emitWordSegment(ass, 1, gs, Math.min(ws, ge), cw.display, tx, ty, tiltDeg,
+                            tpl, size, gs, ge, baseScale, 0, baseColor, true, false);
+                        emitWordSegment(ass, 2, Math.min(ws, ge), ge, cw.display, tx, ty, tiltDeg,
+                            tpl, size, gs, ge, baseScale, 0, baseColor, false, false);
+                    } else {
+                        emitWordSegment(ass, 2, gs, ge, cw.display, tx, ty, tiltDeg,
+                            tpl, size, gs, ge, baseScale, 0, baseColor, false, false);
+                    }
+                    if (tpl.glow && cw.keyword) {
+                        emitGlow(ass, cw.display, tx, ty, tiltDeg, tpl, size, gs, ge,
+                            baseScale, baseScale, baseColor, hi2);
+                    }
+                    continue;
+                }
+
+                // Pre-active segment.
+                if (activeStart > gs + 0.01) {
+                    if (tpl.dim) {
+                        emitWordSegment(ass, 1, gs, activeStart, cw.display, tx, ty, tiltDeg,
+                            tpl, size, gs, ge, baseScale, 0, baseColor, true, false);
+                    } else {
+                        emitWordSegment(ass, 2, gs, activeStart, cw.display, tx, ty, tiltDeg,
+                            tpl, size, gs, ge, baseScale, 0, baseColor, false, false);
+                    }
+                }
+                if (activeEnd > activeStart) {
+                    double targetScale = baseScale * (1.0 + tpl.activeScale);
+                    boolean box = tpl.box;
+                    String activeCol = box ? (cw.keyword ? hi2 : hi) : activeColor;
+                    if (tpl.glow && !cw.keyword) {
+                        emitGlow(ass, cw.display, tx, ty, tiltDeg, tpl, size, activeStart, activeEnd,
+                            baseScale, targetScale, activeCol, hi2);
+                    }
+                    if (box) {
+                        // Highlighter active word: rounded, slightly tilted box behind black text
+                        // (Canvas draws the box per active word, not around the whole line).
+                        double mw = mws.get(li).get(k);
+                        double bw = mw + size * 0.4;
+                        double bh = size * 1.22;
+                        String path = roundedRectPathRotated(tx, ty, bw, bh, size * 0.18, -0.03);
+                        shapeEvent(ass, 0, activeStart, activeEnd, path, activeCol, "00", 0);
+                        emitWordSegment(ass, 2, activeStart, activeEnd, cw.display, tx, ty, tiltDeg,
+                            tpl, size, gs, ge, baseScale, targetScale, "#000000", false, false);
+                    } else {
+                        emitWordSegment(ass, 2, activeStart, activeEnd, cw.display, tx, ty, tiltDeg,
+                            tpl, size, gs, ge, baseScale, targetScale, activeCol, false, false);
+                    }
+                }
+                // Post-active segment.
+                if (ge > activeEnd + 0.01) {
+                    emitWordSegment(ass, 2, activeEnd, ge, cw.display, tx, ty, tiltDeg,
+                        tpl, size, gs, ge, baseScale, 0, baseColor, false, false);
+                }
+                // Neon glow for keyword words across the whole group lifetime.
+                if (tpl.glow && cw.keyword) {
+                    emitGlow(ass, cw.display, tx, ty, tiltDeg, tpl, size, gs, ge,
+                        baseScale, baseScale, baseColor, hi2);
+                }
+            }
+        }
+    }
+
+    private static void emitWordSegment(StringBuilder ass, int layer, double start, double end,
+                                        String text, double x, double y, double tiltDeg,
+                                        Tpl tpl, int size, double gs, double ge,
+                                        double baseScale, double targetScale, String color,
+                                        boolean dim, boolean activeBox) {
+        if (end <= start + 0.01) return;
+        boolean atGroupStart = Math.abs(start - gs) < 0.02;
+        double startScale = baseScale;
+        double endScale = targetScale > 0 ? targetScale : baseScale;
+        boolean popEntry = atGroupStart && "pop".equals(tpl.entry);
+        boolean fadeEntry = atGroupStart && "fade".equals(tpl.entry);
+        boolean slideEntry = atGroupStart && "slide".equals(tpl.entry);
+        if (popEntry) startScale = endScale * 0.75;
+        StringBuilder tags = new StringBuilder("{");
+        tags.append("\\an5");
+        if (slideEntry) {
+            int dy = (int) Math.round(size * 0.6);
+            tags.append("\\move(").append(Math.round(x)).append(",").append(Math.round(y + dy))
+                .append(",").append(Math.round(x)).append(",").append(Math.round(y)).append(",0,220)");
+        } else {
+            tags.append("\\pos(").append(Math.round(x)).append(",").append(Math.round(y)).append(")");
+        }
+        if (Math.abs(tiltDeg) > 0.01) tags.append("\\frz").append(fmt1(tiltDeg));
+        if (tpl.spacing > 0) tags.append("\\fsp").append(Math.round(size * tpl.spacing));
+        double xs = widthScale(tpl);
+        int startPct = (int) Math.round(startScale * 100);
+        int startYPct = startPct;
+        int endPct = (int) Math.round(endScale * 100);
+        int startXPct = (int) Math.round(startScale * 100 * xs);
+        int endXPct = (int) Math.round(endScale * 100 * xs);
+        if (startPct != 100 || endPct != 100 || Math.abs(xs - 1.0) > 0.001) {
+            tags.append("\\fscx").append(startXPct).append("\\fscy").append(startYPct);
+            if (endPct != startPct || endXPct != startXPct) {
+                int dur = popEntry ? 220 : 160;
+                tags.append("\\t(0,").append(dur).append(",\\fscx").append(endXPct)
+                    .append("\\fscy").append(endPct).append(")");
+            }
+        }
+        if (fadeEntry) tags.append("\\fad(150,0)");
+        if (slideEntry) tags.append("\\fad(160,0)");
+        if (dim) tags.append("\\1a&H8C&\\3a&H8C&\\4a&H8C&");
+        if (activeBox) {
+            // Highlighter: active word gets a box in OutlineColour and black text.
+            String boxColor = color;
+            tags.append("\\3c").append(assColourBgr(boxColor))
+                .append("\\1c").append(assColourBgr("#000000"))
+                .append("\\bord").append(Math.max(2, Math.round(size * 0.28)))
+                .append("\\shad0");
+            tags.append("}");
+            ass.append("Dialogue: 2,").append(assTime(start)).append(",").append(assTime(end))
+               .append(",Box,,0,0,0,,").append(tags).append(escapeAss(text)).append("\n");
+            return;
+        }
+        tags.append("\\1c").append(assColourBgr(color)).append("}");
+        ass.append("Dialogue: ").append(layer).append(",").append(assTime(start)).append(",").append(assTime(end))
+           .append(",Caption,,0,0,0,,").append(tags).append(escapeAss(text)).append("\n");
+    }
+
+    private static void emitGlow(StringBuilder ass, String text, double x, double y,
+                                 double tiltDeg, Tpl tpl, int size,
+                                 double start, double end, double startScale, double endScale,
+                                 String hi, String hi2) {
+        if (end <= start + 0.01) return;
+        if (startScale <= 0) startScale = 1;
+        if (endScale <= 0) endScale = startScale;
+        String glowColor = hi == null || hi.isEmpty() ? hi2 : hi;
+        StringBuilder tags = new StringBuilder("{");
+        tags.append("\\an5\\pos(").append(Math.round(x)).append(",").append(Math.round(y)).append(")");
+        if (Math.abs(tiltDeg) > 0.01) tags.append("\\frz").append(fmt1(tiltDeg));
+        if (tpl.spacing > 0) tags.append("\\fsp").append(Math.round(size * tpl.spacing));
+        int sPct = (int) Math.round(startScale * 100);
+        int ePct = (int) Math.round(endScale * 100);
+        if (sPct != 100 || ePct != 100) {
+            tags.append("\\fscx").append(sPct).append("\\fscy").append(sPct);
+            if (ePct != sPct) tags.append("\\t(0,160,\\fscx").append(ePct).append("\\fscy").append(ePct).append(")");
+        }
+        tags.append("\\1c").append(assColourBgr(glowColor))
+            .append("\\3c").append(assColourBgr(glowColor))
+            .append("\\bord").append(Math.max(3, Math.round(size * 0.24)))
+            .append("\\blur").append(Math.max(2, Math.round(size * 0.35)))
+            .append("\\shad0\\1a&H40&\\3a&H50&");
+        tags.append("}");
+        ass.append("Dialogue: 1,").append(assTime(start)).append(",").append(assTime(end))
+           .append(",Caption,,0,0,0,,").append(tags).append(escapeAss(text)).append("\n");
+    }
+
+    private static String baseTags(double x, double y, double tiltDeg, Tpl tpl, int size, String extra) {
+        StringBuilder tags = new StringBuilder("{");
+        tags.append("\\an5\\pos(").append(Math.round(x)).append(",").append(Math.round(y)).append(")");
+        if (Math.abs(tiltDeg) > 0.01) tags.append("\\frz").append(fmt1(tiltDeg));
+        if (tpl.spacing > 0) tags.append("\\fsp").append(Math.round(size * tpl.spacing));
+        tags.append(extra).append("}");
+        return tags.toString();
+    }
+
+    private static void emitWord(StringBuilder ass, int layer, double start, double end,
+                                 String tags, String display) {
+        ass.append("Dialogue: ").append(layer).append(",").append(assTime(start)).append(",")
+           .append(assTime(end)).append(",Caption,,0,0,0,,").append(tags)
+           .append(escapeAss(display)).append("\n");
+    }
+
+    private static void emitEmoji(StringBuilder ass, int W, int size, int lh, Group g,
+                                  double gs, double ge, double cyAdj, int lineCount,
+                                  Tpl tpl, double clipStart) {
+        int emojiIndex = -1;
+        for (int i = 0; i < g.words.size(); i++) {
+            if (g.words.get(i).emoji != null) { emojiIndex = i; break; }
+        }
+        if (emojiIndex < 0) return;
+        CWord em = g.words.get(emojiIndex);
+        double es = Math.max(gs, em.start - clipStart - 0.05);
+        if (es >= ge) return;
+        double emojiX = W / 2.0;
+        double emojiY = cyAdj - (lineCount - 1) * lh / 2.0 - lh * 0.55 - size * 0.95;
+        String tags = "{\\an5\\pos(" + (int) Math.round(emojiX) + "," + (int) Math.round(emojiY)
+            + ")\\fnSegoe UI Emoji\\fs" + assFontSize((int) Math.round(size * 1.6), "Segoe UI", true)
+            + "\\bord0\\shad0\\fscx80\\fscy80\\t(0,200,\\fscx100\\fscy100)\\frz-4\\fad(80,0)}";
+        ass.append("Dialogue: 3,").append(assTime(es)).append(",").append(assTime(ge))
+           .append(",Caption,,0,0,0,,").append(tags).append(escapeAss(em.emoji)).append("\n");
+    }
+
+    /**
+     * Ratio of libass-rendered glyph width to Java AWT width for the system
+     * fonts used by the caption templates (measured with FFmpeg/libass). Using
+     * the inverse for style size makes per-word ASS events line up with the
+     * Canvas-metric layout instead of leaving wide gaps.
+     */
+    /** Per-template horizontal compression to match narrower Canvas fonts (e.g. Bebas Neue). */
+    private static double widthScale(Tpl tpl) {
+        return "cinema".equals(tpl.key) ? 0.82 : 1.0;
+    }
+
+    private static double nativeFontRatio(String font, boolean bold) {
+        if (font == null) return 0.78;
+        return switch (font.toLowerCase(Locale.ROOT)) {
+            case "arial black" -> 0.68;
+            case "impact" -> 0.82;
+            case "segoe ui" -> 0.75;
+            case "arial" -> 0.88;
+            case "arial narrow" -> 0.87;
+            case "comic sans ms" -> 0.71;
+            default -> 0.78;
+        };
+    }
+
+    private static int assFontSize(int canvasSize, String font, boolean bold) {
+        double ratio = Math.max(0.5, nativeFontRatio(font, bold));
+        return Math.max(8, (int) Math.round(canvasSize / ratio));
+    }
+
+    private static double clampY(double posY, int lines, double lineHeight, int H, int marginV) {
+        return clampBlockY(posY, lines, lineHeight, H, marginV);
+    }
+
+    private static double clampBlockY(double cy, int lines, double lineHeight, int H, int marginV) {
+        double blockH = Math.max(1, lines) * lineHeight;
+        double top = cy - blockH / 2.0;
+        double bottom = cy + blockH / 2.0;
+        double minY = marginV + blockH / 2.0;
+        double maxY = H - marginV - blockH / 2.0;
+        if (minY > maxY) return H / 2.0;
+        return Math.max(minY, Math.min(maxY, cy));
+    }
+
+    private static double[] tiltPoint(double x, double y, double cx, double cy, double rad) {
+        if (rad == 0) return new double[]{x, y};
+        double dx = x - cx, dy = y - cy;
+        double cos = Math.cos(rad), sin = Math.sin(rad);
+        return new double[]{cx + dx * cos - dy * sin, cy + dx * sin + dy * cos};
+    }
+
+    private static List<List<CWord>> layoutLines(TextMetrics metrics, List<CWord> words, Tpl tpl,
+                                                 int size, double space, double maxW) {
+        List<List<CWord>> lines = new ArrayList<>();
+        List<CWord> line = new ArrayList<>();
+        double lw = 0;
+        double xs = widthScale(tpl);
+        for (CWord cw : words) {
+            double mw = metrics.width(tpl.font, tpl.bold, size, cw.display, size * tpl.spacing) * xs;
+            if (lw + mw > maxW && !line.isEmpty()) {
+                lines.add(line);
+                line = new ArrayList<>();
+                lw = 0;
+            }
+            line.add(cw);
+            lw += mw + space;
+        }
+        if (!line.isEmpty()) lines.add(line);
+        return lines;
+    }
+
+    private static double maxLineWidth(TextMetrics metrics, List<List<CWord>> lines, Tpl tpl,
+                                       int size, double space) {
+        double max = 0;
+        double xs = widthScale(tpl);
+        for (List<CWord> line : lines) {
+            double w = 0;
+            for (CWord cw : line) {
+                w += metrics.width(tpl.font, tpl.bold, size, cw.display, size * tpl.spacing) * xs + space;
+            }
+            max = Math.max(max, Math.max(0, w - space));
+        }
+        return max;
+    }
+
+    private static List<String> wrapText(TextMetrics metrics, String font, boolean bold, int size,
+                                         String text, double maxW, double spacing) {
+        String[] words = text.split("\\s+");
+        List<String> lines = new ArrayList<>();
+        StringBuilder cur = new StringBuilder();
+        for (String w : words) {
+            if (w.isEmpty()) continue;
+            String test = cur.length() == 0 ? w : cur + " " + w;
+            if (metrics.width(font, bold, size, test, spacing) > maxW && cur.length() > 0) {
+                lines.add(cur.toString());
+                cur = new StringBuilder(w);
+            } else {
+                cur = new StringBuilder(test);
+            }
+        }
+        if (cur.length() > 0) lines.add(cur.toString());
+        if (lines.isEmpty()) lines.add(text);
+        return lines;
+    }
+
+    private static List<Group> groupWords(List<CWord> words, int per) {
         List<Group> groups = new ArrayList<>();
         int limit = Math.max(1, per);
         int i = 0;
         while (i < words.size()) {
-            int j = i;
-            double gStart = words.get(i).start();
-            while (j + 1 < words.size() && (j - i + 1) < limit) {
-                Word next = words.get(j + 1);
-                double gap = next.start() - words.get(j).end();
-                if (gap > 0.7) break;
-                if ((next.end() - gStart) > 3.4 && (j - i + 1) >= Math.max(1, limit / 2)) break;
-                j++;
+            Group g = new Group(groups.size());
+            while (i < words.size()) {
+                CWord cw = words.get(i);
+                g.words.add(cw);
+                i++;
+                if (g.words.size() >= limit) break;
+                boolean punct = cw.raw.matches(".*[.!?,]$");
+                if (punct && g.words.size() >= Math.min(2, limit)) break;
+                if (i < words.size() && words.get(i).start - cw.end > 0.6) break;
             }
-            List<Word> gw = new ArrayList<>();
-            for (int k = i; k <= j; k++) gw.add(words.get(k));
-            double gEnd = Math.min(clipEnd, words.get(j).end() + 0.22);
-            if (j + 1 < words.size()) gEnd = Math.min(gEnd, words.get(j + 1).start());
-            gStart = Math.max(clipStart, gStart);
-            if (gEnd <= gStart) gEnd = gStart + 0.12;
-            groups.add(new Group(gStart, gEnd, gw));
-            i = j + 1;
+            if (!g.words.isEmpty()) groups.add(g);
         }
         return groups;
     }
 
-    private static String buildSrt(List<Group> groups, double clipStart, double clipEnd, boolean upper) {
+    private static String buildSrt(List<Group> groups, double clipStart, double clipEnd) {
         StringBuilder sb = new StringBuilder();
         int idx = 0;
         for (Group g : groups) {
-            double gs = Math.max(0, g.start - clipStart);
-            double ge = Math.min(Math.max(0.1, clipEnd - clipStart), g.end - clipStart);
+            double gs = Math.max(0, g.showStart);
+            double ge = Math.min(Math.max(0.1, clipEnd - clipStart), g.showEnd);
             if (ge <= gs) continue;
             StringBuilder line = new StringBuilder();
             for (int i = 0; i < g.words.size(); i++) {
                 if (i > 0) line.append(' ');
-                String w = g.words.get(i).word();
-                line.append(upper ? w.toUpperCase(Locale.ROOT) : w);
+                line.append(g.words.get(i).display);
             }
             idx++;
             sb.append(idx).append("\n");
@@ -283,16 +960,109 @@ public class AssSubtitleBuilder {
         return sb.toString();
     }
 
+    private static void shapeEvent(StringBuilder ass, int layer, double start, double end,
+                                   String path, String colorHex, String alphaHex, int fadeOutMs) {
+        if (end <= start + 0.01 || path == null || path.isBlank()) return;
+        StringBuilder tags = new StringBuilder("{");
+        tags.append("\\an7\\pos(0,0)\\p1\\bord0\\shad0");
+        tags.append("\\1c").append(assColourBgr(colorHex));
+        if (!"00".equals(alphaHex)) tags.append("\\1a&H").append(alphaHex).append("&");
+        if (fadeOutMs > 0) tags.append("\\fad(0,").append(fadeOutMs).append(")");
+        tags.append("}");
+        ass.append("Dialogue: ").append(layer).append(",").append(assTime(start)).append(",")
+           .append(assTime(end)).append(",Caption,,0,0,0,,").append(tags).append(path).append("\n");
+    }
+
+    private static String roundedRectPath(double x, double y, double w, double h, double r) {
+        r = Math.max(0, Math.min(r, Math.min(w, h) / 2.0));
+        double k = r * 0.5522847498;
+        StringBuilder p = new StringBuilder();
+        p.append("m ").append(i(x + r)).append(" ").append(i(y)).append(" ");
+        p.append("l ").append(i(x + w - r)).append(" ").append(i(y)).append(" ");
+        p.append("b ").append(i(x + w - r + k)).append(" ").append(i(y)).append(" ")
+            .append(i(x + w)).append(" ").append(i(y + r - k)).append(" ")
+            .append(i(x + w)).append(" ").append(i(y + r)).append(" ");
+        p.append("l ").append(i(x + w)).append(" ").append(i(y + h - r)).append(" ");
+        p.append("b ").append(i(x + w)).append(" ").append(i(y + h - r + k)).append(" ")
+            .append(i(x + w - r + k)).append(" ").append(i(y + h)).append(" ")
+            .append(i(x + w - r)).append(" ").append(i(y + h)).append(" ");
+        p.append("l ").append(i(x + r)).append(" ").append(i(y + h)).append(" ");
+        p.append("b ").append(i(x + r - k)).append(" ").append(i(y + h)).append(" ")
+            .append(i(x)).append(" ").append(i(y + h - r + k)).append(" ")
+            .append(i(x)).append(" ").append(i(y + h - r)).append(" ");
+        p.append("l ").append(i(x)).append(" ").append(i(y + r)).append(" ");
+        p.append("b ").append(i(x)).append(" ").append(i(y + r - k)).append(" ")
+            .append(i(x + r - k)).append(" ").append(i(y)).append(" ")
+            .append(i(x + r)).append(" ").append(i(y)).append(" ");
+        return p.toString().trim();
+    }
+
+    private static String roundedRectPathRotated(double cx, double cy, double w, double h,
+                                                 double r, double radians) {
+        double rw = Math.max(1, w / 2.0), rh = Math.max(1, h / 2.0);
+        r = Math.max(0, Math.min(r, Math.min(rw, rh)));
+        double cos = Math.cos(radians), sin = Math.sin(radians);
+        List<double[]> pts = new ArrayList<>();
+        // four corner arcs, sampled with 5 points each
+        double[][] corners = {
+            {rw - r, -(rh - r), -Math.PI / 2, 0},
+            {rw - r, rh - r, 0, Math.PI / 2},
+            {-(rw - r), rh - r, Math.PI / 2, Math.PI},
+            {-(rw - r), -(rh - r), Math.PI, 3 * Math.PI / 2}
+        };
+        for (double[] c : corners) {
+            for (int s = 0; s <= 5; s++) {
+                double a = c[2] + (c[3] - c[2]) * s / 5.0;
+                double px = c[0] + Math.cos(a) * r;
+                double py = c[1] + Math.sin(a) * r;
+                pts.add(new double[]{cx + px * cos - py * sin, cy + px * sin + py * cos});
+            }
+        }
+        StringBuilder p = new StringBuilder();
+        for (int i = 0; i < pts.size(); i++) {
+            p.append(i == 0 ? "m " : " l ").append(i(pts.get(i)[0])).append(" ").append(i(pts.get(i)[1]));
+        }
+        return p.toString().trim();
+    }
+
+    private static String markerUnderlinePath(double x0, double y0, double w, double thick, double wobble) {
+        StringBuilder p = new StringBuilder();
+        int steps = 12;
+        double topY = y0 - thick / 2.0;
+        // upper edge left->right
+        p.append("m ").append(i(x0)).append(" ").append(i(topY));
+        for (int s = 1; s <= steps; s++) {
+            double xx = x0 + w * s / steps;
+            double yy = topY + Math.sin(s * 1.3) * wobble;
+            p.append(" l ").append(i(xx)).append(" ").append(i(yy));
+        }
+        // lower edge right->left
+        for (int s = steps; s >= 0; s--) {
+            double xx = x0 + w * s / steps;
+            double yy = topY + thick + Math.sin(s * 1.3) * wobble;
+            p.append(" l ").append(i(xx)).append(" ").append(i(yy));
+        }
+        return p.toString().trim();
+    }
+
+    private static int i(double v) {
+        return (int) Math.round(v);
+    }
+
+    private static String fmt1(double v) {
+        return String.format(Locale.ROOT, "%.1f", v);
+    }
+
     private static void appendStyle(StringBuilder ass, String name, String font, int size,
                                     String primary, String secondary, String outlineColour, String backColour,
                                     boolean bold, boolean underline, int borderStyle, int outline, int shadow,
-                                    int alignment, int marginH) {
+                                    int alignment, int marginL, int marginR, int marginV) {
         ass.append("Style: ").append(name).append(",").append(font).append(",").append(size).append(",")
            .append(primary).append(",").append(secondary).append(",").append(outlineColour).append(",")
            .append(backColour).append(",").append(bold ? -1 : 0).append(",0,")
            .append(underline ? -1 : 0).append(",0,100,100,0,0,").append(borderStyle).append(",")
            .append(outline).append(",").append(shadow).append(",").append(alignment).append(",")
-           .append(marginH).append(",").append(marginH).append(",40,1\n");
+           .append(marginL).append(",").append(marginR).append(",").append(marginV).append(",1\n");
     }
 
     /** Converts #rrggbb or #rgb to ASS &HAABBGGRR. */
@@ -321,18 +1091,9 @@ public class AssSubtitleBuilder {
         return fallback;
     }
 
-    private static boolean matchesKeyword(String normWord, List<String> keywords) {
-        if (keywords == null || keywords.isEmpty()) return false;
-        for (String k : keywords) {
-            String nk = normalizeWord(k);
-            if (!nk.isEmpty() && (nk.equals(normWord) || (nk.length() >= 4 && normWord.startsWith(nk)))) return true;
-        }
-        return false;
-    }
-
     public static String normalizeWord(String w) {
         if (w == null) return "";
-        return w.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9']", "");
+        return w.toLowerCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N}']", "");
     }
 
     private static String escapeAss(String s) {

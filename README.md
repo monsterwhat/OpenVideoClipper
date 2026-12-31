@@ -122,7 +122,7 @@ UPLOADED → TRANSCRIBING → TRANSCRIPTION_REVIEW → ANALYZING → SUGGESTIONS
 | `detect_scenes.py` | Scene-cut detection via PySceneDetect |
 | `analyze_audio.py` | Optional AudioSet audio-event detection via transformers AST (`MIT/ast-finetuned-audioset-10-10-0.4593`) |
 | `diarize_speakers.py` | Optional speaker diarization via pyannote.audio |
-| `track_faces.py` | Optional OpenCV face tracking for auto-reframe (falls back to center crop) |
+| `track_faces.py` | Optional OpenCV face/webcam tracking for auto-reframe and split-screen boxes (per-sample faces, corner webcam heuristic; falls back to center/default) |
 
 ### Data Model (SQLite)
 
@@ -241,8 +241,12 @@ OVC has two studio experiences that share the same server-side edit-config JSON:
   auto-detected corner webcam / two-speaker boxes), look presets/sliders, overlays/elements, B-roll images/videos
   (full-screen cutaway or PiP with Ken Burns/gentle zoom), music with auto-ducking, voice enhance, synthesized SFX
   patterns (subtle/punchy/off), logo/CTA, brand kits, timeline pieces (split/speed/volume), AI coach, re-analysis
-  controls, and a server-side **FFmpeg render** (H.264/AAC MP4 or VP9/Opus WebM + SRT sidecar + cover PNG) with
-  progress polling.
+  controls, keyboard shortcuts (Space play/pause, S split at playhead, Ctrl+Z/Ctrl+Shift+Z undo/redo), caption
+  find-and-replace-all, transcript search matches with clip creation, and a server-side **FFmpeg render** (H.264/AAC
+  MP4 or VP9/Opus WebM + SRT sidecar + cover PNG) with progress polling. Native ASS captions follow Clipmint's Canvas
+  layout rules (template font scales, 84% safe-width wrapping, per-word pop scale, active/keyword colors, Highlighter
+  active-word boxes, Neon glow, Marker underline, Karaoke wipe, reveal/slide/fade entries, emoji pop-in, hook card,
+  CTA pill and progress track/fill).
 - **AI features (local LLM only via Ollama/Bionic)** — virality rubric (virality 0-99 with hook/flow/value/trend,
   evidence, weaknesses, hook title, caption, hashtags, keywords, emojis), offline local scorer fallback, keyword/emoji
   auto-style, AI coach (tips, 3 hook variants, trim suggestion, copy for TikTok/Reels/Shorts/LinkedIn/X), caption
@@ -254,8 +258,10 @@ OVC has two studio experiences that share the same server-side edit-config JSON:
   maps templates to widely available system fonts (Arial Black, Impact, Segoe UI, Comic Sans MS) so no font install is
   required. Install the OFL fonts locally if you want exact glyph parity.
 - **Prerequisites for native render** — FFmpeg with libass/libx264 (and libvpx/libopus for WebM) on PATH. Face/webcam
-  tracking is optional (`pip install opencv-python`); when unavailable it logs a warning and uses center crop or the
-  default split layout. Tracking data is cached per job and exposed at `GET /api/jobs/{id}/tracking`.
+  tracking is optional: install `python -m pip install "opencv-python-headless>=4.8,<5"` (OpenCV 5.x removed
+  `cv2.CascadeClassifier` used by the Haar detector). When unavailable it logs a warning and uses center crop or the
+  default split layout. Tracking data is cached per job and exposed at `GET /api/jobs/{id}/tracking`; native
+  auto-reframe uses continuous keyframed crop expressions and split layout auto-detects a corner webcam or two-speaker boxes.
 
 ### Development
 
@@ -283,7 +289,7 @@ mvn test                       # JUnit unit tests (ASS builder, render command b
 build-uberjar.bat
 
 # Run
-java -jar target/ovc-1.4.0-runner.jar
+java -jar target/ovc-1.5.0-runner.jar
 ```
 
 ### First Run

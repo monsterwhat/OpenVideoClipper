@@ -76,5 +76,15 @@ class AutoReframeTest {
         AutoReframe.SplitBoxes def = AutoReframe.splitBoxes(TrackResult.empty("center"), new StudioEditConfig());
         assertEquals("default", def.source());
         assertTrue(def.cam().w() > 0 && def.game().h() > 0);
+
+        // one face moving left->right over time must not be mistaken for two speakers
+        TrackResult moving = new TrackResult(List.of(
+            new Sample(0, 0.2, 0.4, 0.9, List.of(new Face(0.1, 0.3, 0.2, 0.2))),
+            new Sample(1, 0.4, 0.4, 0.9, List.of(new Face(0.3, 0.3, 0.2, 0.2))),
+            new Sample(2, 0.6, 0.4, 0.9, List.of(new Face(0.5, 0.3, 0.2, 0.2))),
+            new Sample(3, 0.8, 0.4, 0.9, List.of(new Face(0.7, 0.3, 0.2, 0.2)))
+        ), null, "face");
+        AutoReframe.SplitBoxes single = AutoReframe.splitBoxes(moving, new StudioEditConfig());
+        assertEquals("face", single.source(), "moving single face should not trigger two-speaker split");
     }
 }

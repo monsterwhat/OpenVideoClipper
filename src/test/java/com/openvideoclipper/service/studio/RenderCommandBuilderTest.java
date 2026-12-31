@@ -159,6 +159,15 @@ class RenderCommandBuilderTest {
     }
 
     @Test
+    void progressBarDrawsTrackAndFill() {
+        RenderCommandBuilder.Input in = baseInput();
+        RenderCommandBuilder.Plan plan = RenderCommandBuilder.build(in);
+        String f = plan.filterScript();
+        assertTrue(f.contains("color=white@0.25:t=fill[vprogtrack]"), f);
+        assertTrue(f.contains("color=#ffd600@1.0:t=fill[vprog]"), f);
+    }
+
+    @Test
     void staticCropFallbackWhenNoKeyframes() {
         RenderCommandBuilder.Input in = baseInput();
         in.cropLeftFraction = 0.3;

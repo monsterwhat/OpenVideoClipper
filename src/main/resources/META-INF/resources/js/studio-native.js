@@ -19,7 +19,8 @@
     clean:     { name: 'Clean', per: 7, upper: false, hi: '#ffe14d', hi2: '#7dffb2' }
   };
 
-  var S = { boot: null, clip: null, cfg: null, tab: 'captions', video: null, panel: null, saveTimer: null, renderTimer: null, renderId: null, coach: null, jobPoll: null, saving: false, dirty: false };
+  var S = { boot: null, clip: null, cfg: null, tab: 'captions', video: null, panel: null, saveTimer: null, renderTimer: null, renderId: null, coach: null, jobPoll: null, saving: false, dirty: false,
+    undoStack: [], redoStack: [], lastHistoryKey: '', lastHistoryAt: 0, searchMatches: [] };
 
   function $(id) { return document.getElementById(id); }
   function esc(s) {
@@ -223,6 +224,70 @@
     el.className = 'is-size-7 ' + (cls || 'has-text-grey');
   }
 
+  // ─── Undo / redo history ───────────────────────────────
+  function cfgSnapshot() {
+    if (!S.cfg) return null;
+    return JSON.stringify(serializeCfg());
+  }
+
+  function updateHistoryButtons() {
+    var u = $('ns-undo-btn'), r = $('ns-redo-btn');
+    if (u) u.disabled = !S.undoStack.length;
+    if (r) r.disabled = !S.redoStack.length;
+  }
+
+  function recordHistory(key) {
+    if (!S.cfg) return;
+    var now = Date.now();
+    if (key && key === S.lastHistoryKey && now - S.lastHistoryAt < 800) {
+      S.lastHistoryAt = now;
+      return;
+    }
+    var snap = cfgSnapshot();
+    if (snap && S.undoStack[S.undoStack.length - 1] !== snap) {
+      S.undoStack.push(snap);
+      if (S.undoStack.length > 50) S.undoStack.shift();
+    }
+    S.redoStack = [];
+    S.lastHistoryKey = key || '';
+    S.lastHistoryAt = now;
+    updateHistoryButtons();
+  }
+
+  function restoreSnapshot(snap) {
+    if (!snap || !S.clip) return;
+    try {
+      var parsed = JSON.parse(snap);
+      S.cfg = applyEditConfig(defaultCfg(S.clip, S.boot), parsed);
+      S.lastHistoryKey = ''; S.lastHistoryAt = 0;
+      renderPanel();
+      scheduleSave();
+      onVideoTime();
+      updateHistoryButtons();
+    } catch (e) {
+      console.warn('[studio] snapshot restore failed', e);
+      toast('Could not restore history state', 'danger');
+    }
+  }
+
+  function undo() {
+    if (!S.undoStack.length) { toast('Nothing to undo', 'warning'); return; }
+    var cur = cfgSnapshot();
+    var prev = S.undoStack.pop();
+    if (cur) S.redoStack.push(cur);
+    restoreSnapshot(prev);
+    toast('Undo', 'info');
+  }
+
+  function redo() {
+    if (!S.redoStack.length) { toast('Nothing to redo', 'warning'); return; }
+    var cur = cfgSnapshot();
+    var next = S.redoStack.pop();
+    if (cur) S.undoStack.push(cur);
+    restoreSnapshot(next);
+    toast('Redo', 'info');
+  }
+
   // ─── Boot / render shell ────────────────────────────────
 
   function loadBoot() {
@@ -273,6 +338,8 @@
           '<span id="ns-save-state" class="is-size-7 has-text-grey">Autosaves to OVC</span>' +
         '</div>' +
         '<div class="ns-toolbar-right buttons are-small">' +
+          '<button class="button is-light" id="ns-undo-btn" type="button" title="Undo (Ctrl+Z)" disabled>Undo</button>' +
+          '<button class="button is-light" id="ns-redo-btn" type="button" title="Redo (Ctrl+Shift+Z)" disabled>Redo</button>' +
           '<a class="button is-light" href="/job/' + jobId + '">Job</a>' +
           '<a class="button is-light" href="/job/' + jobId + '/studio">Wrapped Studio</a>' +
           '<a class="button is-light" href="/job/' + jobId + '/suggestions">Suggestions</a>' +
@@ -290,7 +357,8 @@
             '<div class="ns-overlay-layer" id="ns-overlay-layer"></div>' +
           '</div>' +
           '<div class="ns-preview-meta"><span id="ns-time-label">0:00</span> / <span>' + fmtTime(S.clip ? S.clip.end : job.duration) + '</span>' +
-          '<span class="has-text-grey"> · preview uses the clip start/end and template; native render applies full filters</span></div>' +
+          '<span class="has-text-grey"> · preview uses the clip start/end and template; native render applies full filters</span>' +
+          '<span class="has-text-grey"> · Space play/pause · S split · Ctrl+Z undo · Ctrl+Shift+Z redo</span></div>' +
         '</div>' +
         '<div class="ns-editor-col">' +
           '<div class="buttons ns-tabs" id="ns-tabs">' + tabs + '</div>' +
@@ -317,7 +385,10 @@
       var found = (S.boot.suggestions || []).find(function (s) { return String(s.id) === id; });
       if (found) selectClip(found);
     });
+    $('ns-undo-btn').addEventListener('click', undo);
+    $('ns-redo-btn').addEventListener('click', redo);
     bindPanelEvents();
+    updateHistoryButtons();
   }
 
   function selectClip(clip) {
@@ -340,8 +411,10 @@
       var p = $('ns-panel');
       if (p) p.parentNode.insertBefore(warn, p);
     }
+    S.undoStack = []; S.redoStack = []; S.lastHistoryKey = ''; S.lastHistoryAt = 0; S.searchMatches = [];
     renderPanel();
     onVideoTime();
+    updateHistoryButtons();
   }
 
   // ─── Preview ────────────────────────────────────────────
@@ -432,8 +505,10 @@
       hookEl.style.display = showHook ? 'block' : 'none';
       if (showHook) {
         hookEl.textContent = String(c.hookText).toUpperCase();
-        hookEl.style.background = c.hi;
+        hookEl.style.background = '#ffffff';
         hookEl.style.color = '#0b0b0b';
+        hookEl.style.borderBottom = '6px solid ' + (c.hi || '#ffd600');
+        hookEl.style.borderRadius = '10px';
       }
     }
     // cta overlay
@@ -498,20 +573,31 @@
           var kw = c.keywords && isKeyword(norm, c.keywordList || []);
           var speak = vt >= w.s - 0.04 && vt <= w.e + 0.08;
           var color = c.fg || '#ffffff';
-          if (kw) color = c.hi2;
           if (speak) color = c.hi;
+          if (kw) color = c.hi2;
           var emoji = '';
           if (c.emojis) {
             var em = (c.emojisList || []).find(function (e) { return normalizedWord(e.word) === norm; });
             if (em) emoji = ' ' + em.emoji;
           }
-          var scale = speak ? 1.15 : 1;
-          return '<span style="color:' + esc(color) + ';transform:scale(' + scale + ');display:inline-block;transition:transform .12s;text-shadow:0 2px 6px #000,0 0 2px #000;">' + esc(text) + esc(emoji) + '</span>';
-        }).join(' ');
+          var scale = speak ? 1.12 : 1;
+          var extra = 'margin:0 .14em;display:inline-block;transition:transform .12s;text-shadow:0 2px 6px #000,0 0 2px #000;transform:scale(' + scale + ');';
+          if (c.template === 'highlight' && speak) {
+            color = '#000000';
+            extra += 'background:' + esc(kw ? c.hi2 : c.hi) + ';color:#000;padding:0 .18em;border-radius:.18em;transform:rotate(-1.7deg) scale(' + scale + ');';
+          }
+          if (c.template === 'neon' && (speak || kw)) {
+            extra += 'text-shadow:0 0 14px ' + esc(color) + ',0 0 5px ' + esc(color) + ';';
+          }
+          if (c.template === 'marker' && kw && speak) {
+            extra += 'text-decoration:underline;text-decoration-color:' + esc(c.hi2) + ';text-decoration-thickness:.14em;text-underline-offset:.14em;';
+          }
+          return '<span style="' + extra + 'color:' + esc(color) + ';">' + esc(text) + esc(emoji) + '</span>';
+        }).join('');
         capEl.innerHTML = html;
-        var bg = c.template === 'clean' ? 'rgba(0,0,0,.62)' : (c.template === 'highlight' ? c.hi : 'transparent');
+        var bg = c.template === 'clean' ? 'rgba(0,0,0,.62)' : 'transparent';
         capEl.style.background = bg;
-        capEl.style.color = c.template === 'highlight' ? '#000' : '';
+        capEl.style.color = '';
         capEl.style.padding = bg === 'transparent' ? '0' : '4px 14px';
         capEl.style.borderRadius = c.template === 'clean' ? '999px' : '4px';
         capEl.style.fontWeight = (c.template === 'marker' || c.template === 'neon') ? '600' : '900';
@@ -648,7 +734,8 @@
         '<select class="select is-small" id="ns-translate-lang">' + langOpts + '</select>' +
         '<button class="button is-small is-info is-light" data-action="translate">Translate</button>' +
         '<button class="button is-small is-light" data-action="restore-translation">Restore original</button></div>' +
-        '<h3 class="title is-6 mt-4">Edit caption words</h3><p class="help mb-1">Edit any word inline (applies to preview and native render).</p><div style="max-height:160px;overflow:auto;">' + (wordRows || '<span class="has-text-grey is-size-7">No transcript words in this clip.</span>') + '</div>';
+        '<h3 class="title is-6 mt-4">Edit caption words</h3><p class="help mb-1">Edit any word inline (applies to preview and native render).</p><div style="max-height:160px;overflow:auto;">' + (wordRows || '<span class="has-text-grey is-size-7">No transcript words in this clip.</span>') + '</div>' +
+        '<div class="field mt-3"><label class="label is-small">Fix a word everywhere</label><div class="field has-addons"><div class="control"><input class="input is-small" id="ns-fix-find" placeholder="Find word"></div><div class="control"><input class="input is-small" id="ns-fix-replace" placeholder="Replace with"></div><div class="control"><button class="button is-small is-light" data-action="fix-all-words">Fix all</button></div></div></div>';
     } else if (S.tab === 'layout') {
       var pieceRows = (c.pieces && c.pieces.length ? c.pieces : [{ start: c.start, end: c.end, speed: 1, volume: 1 }]).map(function (p, i) {
         return '<tr><td>' + fmtTime(p.start) + '</td><td>' + fmtTime(p.end) + '</td><td>' + Number(p.speed).toFixed(2) + 'x</td><td>' + Math.round((p.volume == null ? 1 : p.volume) * 100) + '%</td><td><button class="button is-small is-danger is-light" data-action="remove-piece" data-index="' + i + '">Remove</button></td></tr>';
@@ -762,7 +849,7 @@
     } else if (S.tab === 'transcript') {
       var words = (S.boot.words || []);
       html =
-        '<div class="field"><label class="label is-small">Search transcript</label><input class="input is-small" id="ns-transcript-search" placeholder="Search words..."></div>' +
+        '<div class="field"><label class="label is-small">Search transcript</label><div class="field has-addons"><div class="control is-expanded"><input class="input is-small" id="ns-transcript-search" placeholder="Search words..."></div><div class="control"><button class="button is-small is-light" data-action="clip-from-search" id="ns-search-clip-btn" disabled>Create clip from matches</button></div></div><p class="help" id="ns-search-count"></p></div>' +
         '<p class="help mb-2">Click words to seek. Select a passage with the mouse, then create a clip from the selection.</p>' +
         '<div class="buttons are-small"><button class="button is-small is-primary is-light" data-action="create-clip" id="ns-create-clip-btn" disabled>Create clip from selection</button><span class="is-size-7 has-text-grey" id="ns-selection-label"></span></div>' +
         '<div id="ns-transcript-body" class="ns-transcript-body">' +
@@ -849,7 +936,7 @@
       if (t.dataset.bind) { applyBind(t); }
       else if (t.dataset.overlayAsset != null) {
         var ov = S.cfg.overlays[Number(t.dataset.overlayAsset)];
-        if (ov) { ov.assetId = t.value; scheduleSave(); onVideoTime(); }
+        if (ov) { recordHistory('overlay-asset:' + t.dataset.overlayAsset); ov.assetId = t.value; scheduleSave(); onVideoTime(); }
       }
     });
     S.panel.addEventListener('click', function (ev) {
@@ -862,6 +949,7 @@
   function applyBind(el) {
     var path = el.dataset.bind;
     var c = S.cfg;
+    recordHistory('bind:' + path);
     var val;
     if (el.type === 'checkbox') val = el.checked;
     else if (el.type === 'number' || el.type === 'range') val = Number(el.value);
@@ -880,6 +968,7 @@
 
   function applyList(el) {
     var key = el.dataset.list;
+    recordHistory('list:' + key);
     if (key === 'keywordList') {
       S.cfg.keywordList = el.value.split(/[,\n]/).map(function (s) { return s.trim(); }).filter(Boolean);
     } else if (key === 'emojisList') {
@@ -894,6 +983,7 @@
 
   function applyWordEdit(el) {
     var idx = String(el.dataset.wordEdit);
+    recordHistory('word:' + idx);
     S.cfg.wordEdits = S.cfg.wordEdits || {};
     S.cfg.wordEdits[idx] = el.value;
     scheduleSave(); onVideoTime();
@@ -904,6 +994,7 @@
     var ov = S.cfg.overlays[idx];
     if (!ov) return;
     var f = el.dataset.overlayField;
+    recordHistory('overlay:' + idx + ':' + f);
     if (f === 'fullscreen') { ov.fullscreen = !!el.checked; scheduleSave(); onVideoTime(); return; }
     if (f === 'motion') { ov.motion = el.checked ? 'kenburns' : 'none'; scheduleSave(); onVideoTime(); return; }
     var v = el.value;
@@ -913,6 +1004,7 @@
   }
 
   function applyBoxField(el) {
+    recordHistory('box:' + el.dataset.box + ':' + el.dataset.key);
     var which = el.dataset.box === 'game' ? 'gameBox' : 'camBox';
     var panel = S.panel;
     var vals = {};
@@ -936,8 +1028,29 @@
       var k = btn.dataset.value;
       var t = TEMPLATES[k];
       if (!t) return;
+      recordHistory(null);
       c.template = k; c.hi = t.hi; c.hi2 = t.hi2; c.upper = t.upper;
       renderPanel(); scheduleSave(); onVideoTime(); return;
+    }
+    if (action === 'fix-all-words') {
+      var findEl = $('ns-fix-find'), replEl = $('ns-fix-replace');
+      var needle = ((findEl && findEl.value) || '').trim().toLowerCase();
+      var replacement = replEl ? replEl.value : '';
+      if (!needle) return toast('Type a word to fix', 'warning');
+      var changed = 0;
+      clipWords().forEach(function (w) {
+        var cur = Object.prototype.hasOwnProperty.call(c.wordEdits || {}, String(w.i)) ? c.wordEdits[String(w.i)] : w.w;
+        if (String(cur || '').trim().toLowerCase() === needle) {
+          if (changed === 0) recordHistory(null);
+          c.wordEdits = c.wordEdits || {};
+          c.wordEdits[String(w.i)] = replacement;
+          changed++;
+        }
+      });
+      if (!changed) return toast('No matching caption words in this clip', 'warning');
+      renderPanel(); scheduleSave(); onVideoTime();
+      toast('Replaced ' + changed + ' caption word' + (changed === 1 ? '' : 's'), 'success');
+      return;
     }
     if (action === 'restyle') {
       if (!S.clip || !S.clip.id) return toast('Select a clip suggestion first', 'warning');
@@ -945,6 +1058,7 @@
       api('/api/jobs/' + jobId + '/suggestions/' + S.clip.id + '/restyle', { method: 'POST' })
         .then(function (res) {
           if (res.success) {
+            recordHistory(null);
             c.keywordList = res.keywords || []; c.emojisList = res.emojis || [];
             S.clip.aiMeta = S.clip.aiMeta || {}; S.clip.aiMeta.keywords = c.keywordList; S.clip.aiMeta.emojis = c.emojisList;
             renderPanel(); toast('Auto-styled keywords and emojis', 'success'); onVideoTime();
@@ -961,6 +1075,7 @@
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ lang: lang })
       }).then(function (res) {
         if (res.success) {
+          recordHistory(null);
           c.wordEdits = Object.assign({}, res.wordEdits || {});
           renderPanel(); scheduleSave(); onVideoTime(); toast('Captions translated to ' + lang, 'success');
         } else toast(res.error || 'Translation failed', 'danger');
@@ -972,23 +1087,15 @@
       if (!S.clip || !S.clip.id) return;
       api('/api/jobs/' + jobId + '/suggestions/' + S.clip.id + '/translate', { method: 'DELETE' })
         .then(function (res) {
+          recordHistory(null);
           c.wordEdits = {};
           renderPanel(); scheduleSave(); onVideoTime(); toast('Original captions restored', 'success');
         }).catch(function (e) { toast('Restore failed: ' + e.message, 'danger'); });
       return;
     }
-    if (action === 'split-piece') {
-      var vt = S.video ? S.video.currentTime : c.start;
-      var pieces = (c.pieces && c.pieces.length) ? c.pieces.slice() : [{ start: c.start, end: c.end, speed: 1, volume: 1 }];
-      var idx = pieces.findIndex(function (p) { return vt > p.start + 0.3 && vt < p.end - 0.3; });
-      if (idx < 0) return toast('Move the playhead inside a piece to split it', 'warning');
-      var p = pieces[idx];
-      var a = { start: p.start, end: vt, speed: p.speed, volume: p.volume };
-      var b = { start: vt, end: p.end, speed: p.speed, volume: p.volume };
-      pieces.splice(idx, 1, a, b);
-      c.pieces = pieces; renderPanel(); scheduleSave(); onVideoTime(); return;
-    }
+    if (action === 'split-piece') { splitAtPlayhead(); return; }
     if (action === 'add-piece') {
+      recordHistory(null);
       c.pieces = c.pieces && c.pieces.length ? c.pieces : [{ start: c.start, end: c.end, speed: 1, volume: 1 }];
       var last = c.pieces[c.pieces.length - 1];
       var s = Math.min(c.end - 1, Number(last.end));
@@ -998,14 +1105,16 @@
     if (action === 'remove-piece') {
       var i = Number(btn.dataset.index);
       if (c.pieces && c.pieces.length > 1) {
+        recordHistory(null);
         c.pieces.splice(i, 1);
         c.start = Math.min.apply(null, c.pieces.map(function (p) { return p.start; }));
         c.end = Math.max.apply(null, c.pieces.map(function (p) { return p.end; }));
       } else toast('Cannot remove the only piece', 'warning');
       renderPanel(); scheduleSave(); onVideoTime(); return;
     }
-    if (action === 'reset-pieces') { c.pieces = []; renderPanel(); scheduleSave(); onVideoTime(); return; }
+    if (action === 'reset-pieces') { recordHistory(null); c.pieces = []; renderPanel(); scheduleSave(); onVideoTime(); return; }
     if (action === 'split-preset') {
+      recordHistory(null);
       c.camSplitPct = Number(btn.dataset.value) || 50;
       renderPanel(); scheduleSave(); onVideoTime(); return;
     }
@@ -1031,6 +1140,7 @@
     if (action === 'apply-detected-boxes') {
       function applyRes(res) {
         if (!res || !res.splitBoxes) return toast('Nothing detected', 'warning');
+        recordHistory(null);
         c.camBox = res.splitBoxes.cam || null;
         c.gameBox = res.splitBoxes.game || null;
         renderPanel(); scheduleSave(); onVideoTime();
@@ -1042,10 +1152,12 @@
       return;
     }
     if (action === 'clear-boxes') {
+      recordHistory(null);
       c.camBox = null; c.gameBox = null; renderPanel(); scheduleSave(); onVideoTime();
       toast('Using automatic/tracked boxes', 'success'); return;
     }
     if (action === 'add-overlay') {
+      recordHistory(null);
       var type = btn.dataset.type || 'text';
       var defaults = {
         title: { text: 'BIG TITLE', sizePct: 9, yPct: 12, end: Math.min(3.5, c.end - c.start) },
@@ -1067,6 +1179,7 @@
     }
     if (action === 'remove-overlay') {
       var oi = Number(btn.dataset.index);
+      recordHistory(null);
       if (c.overlays) c.overlays.splice(oi, 1);
       renderPanel(); scheduleSave(); onVideoTime(); return;
     }
@@ -1075,6 +1188,7 @@
       if (!fileEl || !fileEl.files || !fileEl.files[0]) return toast('Choose a file first', 'warning');
       var kind = action === 'upload-music' ? 'music' : action === 'upload-logo' ? 'logo' : 'broll';
       uploadAsset(kind, fileEl.files[0], function (asset) {
+        recordHistory(null);
         if (!S.boot.assets) S.boot.assets = [];
         S.boot.assets.push(asset);
         if (kind === 'music') { c.musicAssetId = asset.id; c.music = true; }
@@ -1100,6 +1214,7 @@
       var bid = ($('ns-brand-select') || {}).value;
       var kit = (S.boot.brandKits || []).find(function (b) { return String(b.id) === bid; });
       if (!kit) return toast('Choose a saved brand kit first', 'warning');
+      recordHistory(null);
       var cfg = kit.config || {};
       Object.keys(cfg).forEach(function (k) {
         if (k === 'wordEdits' || k === 'pieces' || k === 'overlays' || k === 'start' || k === 'end') return;
@@ -1198,6 +1313,24 @@
       return;
     }
     if (action === 'create-clip') { createClipFromSelection(); return; }
+    if (action === 'clip-from-search') { createClipFromSearch(); return; }
+  }
+
+  function splitAtPlayhead() {
+    var c = S.cfg;
+    if (!c) return;
+    var vt = S.video ? S.video.currentTime : c.start;
+    var pieces = (c.pieces && c.pieces.length) ? c.pieces.slice() : [{ start: c.start, end: c.end, speed: 1, volume: 1 }];
+    var idx = pieces.findIndex(function (p) { return vt > p.start + 0.3 && vt < p.end - 0.3; });
+    if (idx < 0) return toast('Move the playhead inside a piece to split it', 'warning');
+    recordHistory(null);
+    var p = pieces[idx];
+    var a = { start: p.start, end: vt, speed: p.speed, volume: p.volume };
+    var b = { start: vt, end: p.end, speed: p.speed, volume: p.volume };
+    pieces.splice(idx, 1, a, b);
+    c.pieces = pieces;
+    renderPanel(); scheduleSave(); onVideoTime();
+    toast('Split piece at ' + fmtTime(vt), 'success');
   }
 
   function fallbackCopy(text) {
@@ -1264,12 +1397,37 @@
     if (!body) return;
     q = (q || '').trim().toLowerCase();
     var first = null;
+    var matches = [];
     Array.prototype.forEach.call(body.querySelectorAll('.ns-tw'), function (sp) {
       var hit = q.length > 1 && sp.textContent.toLowerCase().indexOf(q) >= 0;
       sp.classList.toggle('ns-hit', hit);
-      if (hit && !first) first = sp;
+      if (hit) {
+        matches.push(Number(sp.dataset.wi));
+        if (!first) first = sp;
+      }
     });
+    S.searchMatches = matches;
+    var countEl = $('ns-search-count');
+    if (countEl) countEl.textContent = q.length > 1 ? (matches.length + ' match' + (matches.length === 1 ? '' : 'es')) : '';
+    var clipBtn = $('ns-search-clip-btn');
+    if (clipBtn) clipBtn.disabled = !matches.length;
     if (first) first.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }
+
+  function createClipApi(start, end, title, toastMsg) {
+    api('/api/jobs/' + jobId + '/suggestions', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ start: start, end: end, title: title })
+    }).then(function (created) {
+      S.boot.suggestions = S.boot.suggestions || [];
+      S.boot.suggestions.push(created);
+      var opt = document.createElement('option');
+      opt.value = created.id; opt.textContent = created.title + ' (' + fmtTime(created.start) + '-' + fmtTime(created.end) + ')';
+      var selEl = $('ns-clip-select');
+      if (selEl) selEl.appendChild(opt);
+      selectClip(created);
+      toast(toastMsg, 'success');
+    }).catch(function (e) { toast('Could not create clip: ' + e.message, 'danger'); });
   }
 
   function createClipFromSelection() {
@@ -1281,19 +1439,31 @@
     if (!a || !b) return;
     var text = words.slice(sel[0], sel[sel.length - 1] + 1).map(function (w) { return w.w; }).join(' ');
     var first = text.split(/\s+/).slice(0, 7).join(' ').replace(/[,.;:]$/, '') || 'Manual clip';
-    api('/api/jobs/' + jobId + '/suggestions', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ start: Math.max(0, a.s - 0.05), end: Math.min(S.boot.job.duration || b.e + 0.25, b.e + 0.25), title: first })
-    }).then(function (created) {
-      S.boot.suggestions = S.boot.suggestions || [];
-      S.boot.suggestions.push(created);
-      var opt = document.createElement('option');
-      opt.value = created.id; opt.textContent = created.title + ' (' + fmtTime(created.start) + '-' + fmtTime(created.end) + ')';
-      var selEl = $('ns-clip-select');
-      if (selEl) selEl.appendChild(opt);
-      selectClip(created);
-      toast('Clip created from your selection', 'success');
-    }).catch(function (e) { toast('Could not create clip: ' + e.message, 'danger'); });
+    createClipApi(Math.max(0, a.s - 0.05),
+      Math.min(S.boot.job.duration || b.e + 0.25, b.e + 0.25), first,
+      'Clip created from your selection');
+  }
+
+  function createClipFromSearch() {
+    var matches = (S.searchMatches || []).slice().sort(function (a, b) { return a - b; });
+    if (!matches.length) return toast('Search for a word or phrase first', 'warning');
+    var words = S.boot.words || [];
+    var firstWord = words[matches[0]];
+    if (!firstWord) return;
+    var dur = Number(S.boot.job.duration) || (firstWord.e + 10);
+    var start = Math.max(0, firstWord.s - 1.5);
+    var end = Math.min(dur, firstWord.e + 2.5);
+    // Include later matches that fall within a short, contiguous excerpt.
+    for (var i = 1; i < matches.length; i++) {
+      var mw = words[matches[i]];
+      if (mw && mw.s <= end + 8 && mw.e + 1.5 - start <= 60) {
+        end = Math.min(dur, Math.max(end, mw.e + 1.5));
+      }
+    }
+    if (end - start < 3.0) end = Math.min(dur, start + 3.0);
+    var text = words.slice(matches[0], matches[matches.length - 1] + 1).map(function (w) { return w.w; }).join(' ');
+    var title = text.split(/\s+/).slice(0, 7).join(' ').replace(/[,.;:]$/, '') || 'Search clip';
+    createClipApi(start, end, title, 'Clip created from search matches');
   }
 
   // ─── Render ─────────────────────────────────────────────
@@ -1370,6 +1540,44 @@
       }
     }).catch(function () { S.jobPoll = setTimeout(pollJobReady, 4000); });
   }
+
+  document.addEventListener('keydown', function (ev) {
+    if (!S.cfg) return;
+    var t = ev.target;
+    var tag = t && t.tagName ? t.tagName.toUpperCase() : '';
+    var typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON'
+      || (t && t.isContentEditable);
+    var mod = ev.ctrlKey || ev.metaKey;
+    var key = String(ev.key || '').toLowerCase();
+    if (mod && key === 'z') {
+      if (typing && t && t.dataset && !t.dataset.wordEdit) return; // let text inputs undo normally
+      ev.preventDefault();
+      if (ev.shiftKey) redo(); else undo();
+      return;
+    }
+    if (mod && key === 'y') {
+      if (typing) return;
+      ev.preventDefault(); redo(); return;
+    }
+    if (typing || mod || ev.altKey) return;
+    if (key === ' ' || ev.code === 'Space') {
+      if (!S.video) return;
+      ev.preventDefault();
+      if (S.video.paused) {
+        if (S.video.currentTime < S.cfg.start || S.video.currentTime >= S.cfg.end - 0.05) {
+          S.video.currentTime = S.cfg.start + 0.02;
+        }
+        S.video.play().catch(function (e) { console.warn('[studio] play failed', e); });
+      } else {
+        S.video.pause();
+      }
+      return;
+    }
+    if (key === 's') {
+      ev.preventDefault();
+      splitAtPlayhead();
+    }
+  });
 
   window.addEventListener('beforeunload', function () {
     if (S.dirty && S.clip && S.clip.id && !S.clip.synthetic && navigator.sendBeacon) {

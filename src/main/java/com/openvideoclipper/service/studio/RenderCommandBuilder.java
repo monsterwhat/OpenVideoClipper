@@ -425,13 +425,15 @@ public class RenderCommandBuilder {
             vCur = next;
         }
 
-        // ─── 6. Progress bar ───────────────────────────────
+        // ─── 6. Progress bar (track + fill, matching wrapped Canvas) ───
         if (cfg.progressBar) {
             String pcol = sanitizeColor(in.progressColor, "#ffd600");
-            String next = "vprog";
-            filters.add("[" + vCur + "]drawbox=x=0:y=ih-12:w='iw*min(t/" + f(Math.max(0.1, sumDur)) + ",1)':h=12:color="
-                + pcol + "@0.95:t=fill[" + next + "]");
-            vCur = next;
+            int bh = Math.max(4, (int) Math.round(H * 0.007));
+            filters.add("[" + vCur + "]drawbox=x=0:y=ih-" + bh + ":w=iw:h=" + bh
+                + ":color=white@0.25:t=fill[vprogtrack];[vprogtrack]drawbox=x=0:y=ih-" + bh
+                + ":w='iw*min(t/" + f(Math.max(0.1, sumDur)) + ",1)':h=" + bh
+                + ":color=" + pcol + "@1.0:t=fill[vprog]");
+            vCur = "vprog";
         }
         String vFinal = "vfinal";
         filters.add("[" + vCur + "]format=yuv420p[" + vFinal + "]");

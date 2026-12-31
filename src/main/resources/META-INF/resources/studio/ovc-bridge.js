@@ -149,7 +149,33 @@
         if (cap.pos != null) c.o.pos = cap.pos;
         if (cap.size != null) c.o.size = cap.size;
         if (cap.upper != null) c.o.upper = !!cap.upper;
+        if (cap.keywords != null) c.o.keywords = !!cap.keywords;
+        if (cap.emojis != null) c.o.emojis = !!cap.emojis;
+        if (Array.isArray(cap.keywordList)) c.kw = cap.keywordList.map(String);
+        if (Array.isArray(cap.emojisList)) {
+          c.emo = cap.emojisList.map(function (e) {
+            return { word: String((e && e.word) || ''), emoji: String((e && e.emoji) || '') };
+          });
+        }
       }
+      if (ec.hook != null) c.o.hook = !!ec.hook;
+      if (ec.progressBar != null) c.o.prog = !!ec.progressBar;
+      if (ec.cutPauses != null) c.o.cutPauses = !!ec.cutPauses;
+      if (ec.filler != null) c.o.filler = !!ec.filler;
+      if (ec.sfxLevel) c.o.sfxLevel = ec.sfxLevel;
+      if (ec.zoomStyle) c.o.zoomStyle = ec.zoomStyle;
+      if (ec.zoom != null) c.o.zoom = Number(ec.zoom);
+      if (ec.start != null && ec.start >= 0) c.start = Number(ec.start);
+      if (ec.end != null && ec.end > c.start) c.end = Number(ec.end);
+      if (ec.camPos) c.o.camPos = ec.camPos;
+      if (ec.camSplit != null) c.o.camSplit = Number(ec.camSplit);
+      if (ec.camBox) c.o.camBox = ec.camBox;
+      if (ec.gameBox) c.o.gameBox = ec.gameBox;
+      if (ec.ctaOn != null) c.o.ctaOn = !!ec.ctaOn;
+      if (ec.cta) c.o.cta = ec.cta;
+      if (ec.logoPos) c.o.logoPos = ec.logoPos;
+      if (ec.logoSize != null) c.o.logoSize = Number(ec.logoSize);
+      if (ec.logoOpacity != null) c.o.logoOp = Number(ec.logoOpacity);
       if (ec.look && typeof ec.look === 'object') {
         if (ec.look.preset) c.o.look = ec.look.preset;
         if (ec.look.brightness != null) c.o.bri = ec.look.brightness;

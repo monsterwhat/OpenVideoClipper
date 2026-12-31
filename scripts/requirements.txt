@@ -7,3 +7,8 @@ faster-whisper>=1.0.0
 scenedetect>=0.6.1
 # Audio event analysis (scripts/analyze_audio.py) uses transformers + torch + soundfile + numpy
 # with the MIT/ast-finetuned-audioset-10-10-0.4593 model (downloaded on first use, ~350MB).
+#
+# Optional face/webcam tracking (scripts/track_faces.py):
+#   python -m pip install "opencv-python-headless>=4.8,<5"
+# OpenCV 5.x removed cv2.CascadeClassifier, which the bundled Haar face detector uses;
+# install the 4.x release line or update scripts/track_faces.py first.

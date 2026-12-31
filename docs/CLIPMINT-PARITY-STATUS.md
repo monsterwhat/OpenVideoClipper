@@ -14,10 +14,10 @@ Legend: **Done** = implemented; **W** = wrapped Clipmint editor; **N** = native 
 | Offline local fallback scorer | N | Done | `LocalClipScorer`, `VideoService` fallback, `MomentScoringService` `local_pick` |
 | Re-analysis controls (length, count, genre, focus, avoid) | N | Done | `/job/{id}/re-analyze`, `/api/jobs/{id}/reanalyze`, suggestions UI + native Studio |
 | Regenerate / new set; clips cleared on re-analysis | N | Done | `VideoService.reanalyzeVideo`, `/api/jobs/{id}/regenerate` |
-| 9 animated caption templates | W + N | Done (browser canvas in wrapped; ASS approximation natively) | `studio/app.js`, `AssSubtitleBuilder` |
+| 9 animated caption templates | W + N | Done (browser canvas in wrapped; native ASS now mirrors per-template sizes/wrapping, pop scale, active/keyword colors, Highlighter boxes, Neon glow, Marker underline, Karaoke wipe, reveal/slide/fade, emoji pop-in; system-font/emoji/easing approximations remain) | `studio/app.js`, `AssSubtitleBuilder` |
 | Caption styling (size/pos/colors/upper/box/stroke/shadow) | W + N | Done | editConfig `caption` |
 | AI keyword highlights + emojis + auto-style map | N | Done | `ClipAutoStyle`, editConfig + ASS tags |
-| Inline caption word editing / fix everywhere | W + N | Done (inline word edit in both; wrapped fix-all) | wrapped editor, native Studio word editor |
+| Inline caption word editing / fix everywhere | W + N | Done (inline word edit in both; fix-all replace in wrapped and native Studio) | wrapped editor, native Studio word editor |
 | Caption translation (10 languages + revert) | N | Done (native Studio captions tab) | `AiStudioService.translate`, `/translate` |
 | SRT captions export | N (+W) | Done | native render `/api/renders/{id}/srt`; wrapped SRT button |
 | Elements: titles/text/pills/lower thirds/badges/comment/subscribe/shapes | W + N | Done (drawtext/drawbox native; full canvas in wrapped) | `RenderCommandBuilder`, `studio/app.js` |
@@ -28,17 +28,17 @@ Legend: **Done** = implemented; **W** = wrapped Clipmint editor; **N** = native 
 | Hook title + progress bar | W + N | Done | ASS hook style + drawbox progress |
 | Look: 8 presets + bri/con/sat/vignette/grain/bars | W + N | Done | `StudioEditConfig.LOOK_PRESETS`, builder eq/colorbalance/vignette/noise/drawbox |
 | Transitions at cuts (zoom/flash/whip/glitch/dip) | W + N | Done (xfade mapping native; full canvas in wrapped) | builder `XFADE` |
-| Aspect 9:16 / 1:1 / 16:9 + auto-reframe face tracking | W + N | Done (MediaPipe wrapped; native continuous per-frame keyframed crop expressions from optional OpenCV tracking, center fallback) | `FaceTrackService`, `AutoReframe`, `track_faces.py` |
-| Gaming split layout (manual boxes, ratio, top/bottom) | W + N | Done (native auto corner-webcam/two-speaker detection, manual normalized boxes + detect/apply UI, 50/50, 40/60, 30/70 presets, facecam top/bottom, gameplay up/down; full canvas drawing in wrapped) | `AutoReframe`, `/api/jobs/{id}/tracking`, native Layout tab |
+| Aspect 9:16 / 1:1 / 16:9 + auto-reframe face tracking | W + N | Done (MediaPipe wrapped; native continuous per-frame keyframed crop expressions from optional OpenCV 4.x tracking verified with real videos, center fallback) | `FaceTrackService`, `AutoReframe`, `track_faces.py` |
+| Gaming split layout (manual boxes, ratio, top/bottom) | W + N | Done (native auto corner-webcam/two-speaker detection verified with real faces, manual normalized boxes + detect/apply UI, 50/50, 40/60, 30/70 presets, facecam top/bottom, gameplay up/down; full canvas drawing in wrapped) | `AutoReframe`, `/api/jobs/{id}/tracking`, native Layout tab |
 | Brand kits (logo, pos/size/opacity, CTA, saved profiles) | N + W | Done | `BrandKit`, `/api/brand-kits`, native Brand/Audio tabs |
 | Audio: voice enhance + music + auto-ducking | W + N | Done | highpass/acompressor/loudnorm + sidechaincompress |
 | AI Coach (tips, 3 hooks, trim, platform copy) | N | Done | `AiStudioService.coach`, native Coach tab |
 | "Why this score" panel | N | Done | Moments/settings metadata via aiMeta (`Moment Explorer` shows signals + excerpt; aiMeta persisted) |
-| Transcript studio search → clip | W + N | Done | wrapped drawer; native Transcript tab + `POST /api/jobs/{id}/suggestions` |
+| Transcript studio search → clip | W + N | Done (wrapped drawer; native transcript search match counter + create clip from matches + selection clip) | native Transcript tab + `POST /api/jobs/{id}/suggestions` |
 | Cover image PNG | N (+W) | Done | native render `/api/renders/{id}/cover`; wrapped cover export |
 | Export 1080p MP4/WebM, SRT, cover, batch | W + N | Done (browser WebCodecs wrapped; native FFmpeg render; quick clip export unchanged) | `RenderService`, wrapped studio |
-| Keyboard shortcuts | W + N | Partial (wrapped full; native Space play via video controls only) | wrapped editor |
+| Keyboard shortcuts | W + N | Partial (wrapped full; native Space play/pause, S split at playhead, Ctrl+Z/Ctrl+Shift+Z undo/redo; remaining inspector shortcuts wrapped-only) | wrapped editor, native Studio |
 | Persistent transcripts/edits | Have | Done | SQLite |
 | Cloud AI providers (Groq/Gemini/Claude/etc.) | Skip | Not used | OVC local LLM via `LlmClient` (Ollama/Bionic) |
-| Playwright smoke + CI | N | Done (verified locally in Chromium desktop + iPhone 13 emulation on 2026-12-30; CI workflow runs too) | `tests/`, `.github/workflows/studio-smoke.yml` |
+| Playwright smoke + CI | N | Done (verified locally in Chromium desktop + iPhone 13 emulation on 2026-12-30; CI workflow runs too; local wrapped/native caption comparison frames in temp storage) | `tests/`, `.github/workflows/studio-smoke.yml` |
 | UI motion polish | Optional | Not ported | out of parity scope |

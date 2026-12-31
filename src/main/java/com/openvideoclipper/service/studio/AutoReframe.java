@@ -45,17 +45,10 @@ public final class AutoReframe {
             if (s.confidence() <= 0.05) continue;
             Double outT = sourceToOutput(s.t(), eff);
             if (outT == null) continue;
-            // smooth x/y with neighbours in source time (weighted)
-            double sw = 0, sx = 0, sy = 0;
-            for (int j = Math.max(0, i - 2); j <= Math.min(samples.size() - 1, i + 2); j++) {
-                Sample n = samples.get(j);
-                if (n.confidence() <= 0.05) continue;
-                if (Math.abs(n.t() - s.t()) > 3.5) continue;
-                double w = Math.max(0.05, n.confidence());
-                sw += w; sx += n.x() * w; sy += n.y() * w;
-            }
-            double cx = sw > 0 ? sx / sw : s.x();
-            double cy = sw > 0 ? sy / sw : s.y();
+            // track_faces.py already confidence-smooths positions; use them directly
+            // to avoid double-smoothing lag on fast pans.
+            double cx = s.x();
+            double cy = s.y();
             double left = scaledW > targetW + 0.5
                 ? clamp01((cx * scaledW - targetW / 2.0) / (scaledW - targetW)) : 0.5;
             double top = scaledH > targetH + 0.5
@@ -134,21 +127,32 @@ public final class AutoReframe {
         }
         if (track != null && track.samples() != null && !track.samples().isEmpty()) {
             List<double[]> centers = new ArrayList<>(); // face centers (cx, cy, w, h)
+            int faceSamples = 0;
+            int multiFaceSamples = 0;
             for (Sample s : track.samples()) {
                 if (s.confidence() <= 0.05) continue;
+                int detected = 0;
                 if (s.faces() != null && !s.faces().isEmpty()) {
                     for (Face f : s.faces()) {
                         if (f.w() >= 0.08 && f.h() >= 0.08) {
                             centers.add(new double[]{f.x() + f.w() / 2.0, f.y() + f.h() / 2.0,
                                 Math.max(f.w(), 0.12), Math.max(f.h(), 0.12)});
+                            detected++;
                         }
                     }
                 } else {
                     centers.add(new double[]{s.x(), s.y(), 0.2, 0.2});
+                    detected = 1;
                 }
+                if (detected > 0) faceSamples++;
+                if (detected >= 2) multiFaceSamples++;
             }
             if (!centers.isEmpty()) {
-                double[][] clusters = kMeans2(centers);
+                // A single moving face splits into spatial clusters too; only treat
+                // as two speakers when two faces actually co-occur in the footage.
+                boolean coOccurring = faceSamples > 0
+                    && multiFaceSamples >= Math.max(1, Math.round(faceSamples * 0.15));
+                double[][] clusters = coOccurring ? kMeans2(centers) : null;
                 if (clusters != null) {
                     double[] a = clusters[0], b = clusters[1];
                     // assign top cluster to whichever slot is physically on top
