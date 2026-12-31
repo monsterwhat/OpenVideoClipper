@@ -278,6 +278,25 @@
                 </div>
 
                 <div class="field">
+                    <label class="label" for="renderHwAccelSelect">Render Hardware Acceleration <span class="has-text-grey-light">(FFmpeg)</span></label>
+                    <div class="control">
+                        <div class="select is-fullwidth">
+                            <select name="renderHwAccel" id="renderHwAccelSelect">
+                                <option value="auto" {#if config.renderHwAccel == 'auto'}selected{/if}>Auto (recommended: first working hardware encoder)</option>
+                                <option value="none" {#if config.renderHwAccel == 'none'}selected{/if}>None (libx264 software)</option>
+                                <option value="nvenc" {#if config.renderHwAccel == 'nvenc'}selected{/if}>NVIDIA NVENC (h264_nvenc)</option>
+                                <option value="qsv" {#if config.renderHwAccel == 'qsv'}selected{/if}>Intel Quick Sync (h264_qsv)</option>
+                                <option value="amf" {#if config.renderHwAccel == 'amf'}selected{/if}>AMD AMF (h264_amf)</option>
+                                <option value="videotoolbox" {#if config.renderHwAccel == 'videotoolbox'}selected{/if}>Apple VideoToolbox (h264_videotoolbox)</option>
+                                <option value="vaapi" {#if config.renderHwAccel == 'vaapi'}selected{/if}>VAAPI (h264_vaapi, Linux)</option>
+                            </select>
+                        </div>
+                    </div>
+                    <p class="help">{hwAccelStatus.summary}</p>
+                    <p class="help">FFmpeg lists: {hwAccelStatus.detectedText} &middot; Probe working: {hwAccelStatus.workingText}. Filters (captions, drawtext, xfade, overlay) and audio (AAC) stay on CPU; a failed hardware encode automatically falls back to the next candidate or libx264.</p>
+                </div>
+
+                <div class="field">
                     <label class="label">Transcription Provider</label>
                     <div class="control">
                         <div class="select is-fullwidth">

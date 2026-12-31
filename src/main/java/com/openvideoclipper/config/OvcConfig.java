@@ -149,6 +149,10 @@ public class OvcConfig {
     @ConfigProperty(name = "ovc.face-tracking.enabled", defaultValue = "true")
     boolean faceTrackingEnabled;
 
+    // Native render hardware encoder: auto | none | nvenc | qsv | amf | videotoolbox | vaapi
+    @ConfigProperty(name = "ovc.render.hw-accel", defaultValue = "auto")
+    String renderHwAccel;
+
     private Path storagePath;
     private boolean configured;
     private Path configFilePath;
@@ -241,6 +245,8 @@ public class OvcConfig {
             this.audioEventsMinDuration = Double.parseDouble(props.getProperty("audio-events.min-duration", String.valueOf(audioEventsMinDuration)));
             this.audioEventsMergeGap = Double.parseDouble(props.getProperty("audio-events.merge-gap", String.valueOf(audioEventsMergeGap)));
             this.faceTrackingEnabled = Boolean.parseBoolean(props.getProperty("face-tracking.enabled", String.valueOf(faceTrackingEnabled)));
+            this.renderHwAccel = com.openvideoclipper.service.studio.HwAccelProvider.normalizeMode(
+                props.getProperty("render.hw-accel", renderHwAccel));
             this.configured = Boolean.parseBoolean(props.getProperty("configured", "false"));
 
             try {
@@ -301,6 +307,7 @@ public class OvcConfig {
             props.setProperty("audio-events.min-duration", String.valueOf(audioEventsMinDuration));
             props.setProperty("audio-events.merge-gap", String.valueOf(audioEventsMergeGap));
             props.setProperty("face-tracking.enabled", String.valueOf(faceTrackingEnabled));
+            props.setProperty("render.hw-accel", getRenderHwAccel());
             props.setProperty("configured", String.valueOf(configured));
             try (var out = Files.newOutputStream(configFilePath)) {
                 props.store(out, "OVC Configuration");
@@ -438,6 +445,14 @@ public class OvcConfig {
 
     public boolean isFaceTrackingEnabled() { return faceTrackingEnabled; }
     public void setFaceTrackingEnabled(boolean faceTrackingEnabled) { this.faceTrackingEnabled = faceTrackingEnabled; }
+
+    public String getRenderHwAccel() {
+        return com.openvideoclipper.service.studio.HwAccelProvider.normalizeMode(renderHwAccel);
+    }
+
+    public void setRenderHwAccel(String renderHwAccel) {
+        this.renderHwAccel = com.openvideoclipper.service.studio.HwAccelProvider.normalizeMode(renderHwAccel);
+    }
 
     public boolean isConfigured() { return configured; }
     public void setConfigured(boolean configured) { this.configured = configured; }

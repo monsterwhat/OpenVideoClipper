@@ -1,6 +1,9 @@
 package com.openvideoclipper.service;
 
+import com.openvideoclipper.config.OvcConfig;
+import com.openvideoclipper.service.studio.HwAccelService;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.util.ArrayList;
@@ -9,6 +12,12 @@ import java.util.concurrent.TimeUnit;
 
 @ApplicationScoped
 public class PrerequisiteService {
+
+    @Inject
+    OvcConfig config;
+
+    @Inject
+    HwAccelService hwAccelService;
 
     public record Prerequisite(String id, String label, boolean met, String version, String installHint) {}
 
@@ -21,7 +30,8 @@ public class PrerequisiteService {
             checkSoundfile(),
             checkAudioEvents(),
             checkFaceTracking(),
-            checkPillow()
+            checkPillow(),
+            checkHardwareAccel()
         );
     }
 
@@ -111,6 +121,28 @@ public class PrerequisiteService {
                 "[PrerequisiteService] Face tracking prerequisite check failed: " + e.getMessage());
         }
         return new Prerequisite("face-tracking", "Face Tracking (OpenCV 4.x)", false, null, hint);
+    }
+
+    /** Optional FFmpeg hardware H.264 encoders (probed with a tiny test encode). */
+    public Prerequisite checkHardwareAccel() {
+        String hint = "Optional: GPU drivers + FFmpeg build with NVENC/QSV/AMF/VideoToolbox/VAAPI. "
+            + "Otherwise renders use libx264 (fine on CPUs).";
+        try {
+            HwAccelService.Status st = hwAccelService.status(config != null ? config.getRenderHwAccel() : "auto");
+            boolean met = st.working() != null && !st.working().isEmpty();
+            if (met) {
+                String version = st.workingText();
+                if (version.length() > 120) version = version.substring(0, 120) + "...";
+                return new Prerequisite("hw-accel", "Hardware Video Encoding (optional)", true, version, null);
+            }
+            return new Prerequisite("hw-accel", "Hardware Video Encoding (optional)", false,
+                "libx264 fallback", hint);
+        } catch (Exception e) {
+            com.openvideoclipper.utils.LogUtil.warn(
+                "[PrerequisiteService] Hardware acceleration check failed: " + e.getMessage());
+            return new Prerequisite("hw-accel", "Hardware Video Encoding (optional)", false,
+                "libx264 fallback", hint);
+        }
     }
 
     /** Optional Pillow color-emoji overlay PNGs (scripts/render_emoji.py). */

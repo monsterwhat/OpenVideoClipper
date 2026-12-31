@@ -52,6 +52,11 @@ public class RenderCommandBuilder {
         public String hookText = "";
         public String ctaText = "";
         public String progressColor = "#ffd600";
+        /** Hardware H.264 encoder for MP4 output (NONE = libx264; ignored for WebM/VP9). */
+        public HwAccelProvider hwAccelProvider = HwAccelProvider.NONE;
+        /** Whether to attempt hardware decode on the main source input (graceful runtime fallback). */
+        public boolean useHwDecode = false;
+        public String vaapiDevice = HwAccelProvider.VAAPI_DEFAULT_DEVICE;
     }
 
     public record Plan(List<String> args, String filterScript, double duration) {}
@@ -72,10 +77,22 @@ public class RenderCommandBuilder {
 
         List<String> args = new ArrayList<>();
         List<String> filters = new ArrayList<>();
+        HwAccelProvider hw = "webm".equalsIgnoreCase(cfg.format)
+            ? HwAccelProvider.NONE
+            : (in.hwAccelProvider == null ? HwAccelProvider.NONE : in.hwAccelProvider);
+
         args.add("ffmpeg");
         args.add("-y");
         args.add("-hide_banner");
         args.add("-nostats");
+        if (hw == HwAccelProvider.VAAPI) {
+            args.add("-vaapi_device");
+            args.add(in.vaapiDevice == null || in.vaapiDevice.isBlank()
+                ? HwAccelProvider.VAAPI_DEFAULT_DEVICE : in.vaapiDevice);
+        }
+        if (hw != HwAccelProvider.NONE && in.useHwDecode) {
+            args.addAll(HwAccelProvider.hwDecodeArgs(hw));
+        }
 
         // Input 0: source video
         args.add("-i");
@@ -474,7 +491,12 @@ public class RenderCommandBuilder {
             vCur = "vprog";
         }
         String vFinal = "vfinal";
-        filters.add("[" + vCur + "]format=yuv420p[" + vFinal + "]");
+        if (hw == HwAccelProvider.VAAPI) {
+            // VAAPI encode needs frames uploaded to a hw surface as NV12.
+            filters.add("[" + vCur + "]format=nv12,hwupload[" + vFinal + "]");
+        } else {
+            filters.add("[" + vCur + "]format=yuv420p[" + vFinal + "]");
+        }
 
         // ─── 7. Audio graph ────────────────────────────────
         String aCur = aBase;
@@ -538,10 +560,7 @@ public class RenderCommandBuilder {
             args.add("-c:a"); args.add("libopus");
             args.add("-b:a"); args.add("128k");
         } else {
-            args.add("-c:v"); args.add("libx264");
-            args.add("-preset"); args.add("veryfast");
-            args.add("-crf"); args.add("20");
-            args.add("-pix_fmt"); args.add("yuv420p");
+            args.addAll(HwAccelProvider.encoderArgs(hw));
             args.add("-c:a"); args.add("aac");
             args.add("-b:a"); args.add("160k");
             args.add("-movflags"); args.add("+faststart");

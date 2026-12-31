@@ -31,7 +31,8 @@ public class SetupService {
             config.getAnalysisModel(), config.getRefinementModel(), config.getVisionModel(),
             config.getBionicAnalysisModel(), config.getBionicRefinementModel(), config.getBionicVisionModel(),
             config.isAudioEventsEnabled(), config.getAudioEventsModel(), config.getAudioEventsThreshold(),
-            config.getAudioEventsMinDuration(), config.getAudioEventsMergeGap(), config.isFaceTrackingEnabled());
+            config.getAudioEventsMinDuration(), config.getAudioEventsMergeGap(), config.isFaceTrackingEnabled(),
+            config.getRenderHwAccel());
     }
 
     public void saveConfig(String storagePath, String ollamaUrl, String ollamaModel, String provider,
@@ -43,7 +44,7 @@ public class SetupService {
         saveConfig(storagePath, ollamaUrl, ollamaModel, provider, llmProvider, bionicUrl, bionicApiKey,
             bionicModel, analysisModel, refinementModel, visionModel, bionicAnalysisModel, bionicRefinementModel,
             bionicVisionModel, audioEventsEnabled, audioEventsModel, audioEventsThreshold,
-            audioEventsMinDuration, audioEventsMergeGap, config.isFaceTrackingEnabled());
+            audioEventsMinDuration, audioEventsMergeGap, config.isFaceTrackingEnabled(), config.getRenderHwAccel());
     }
 
     public void saveConfig(String storagePath, String ollamaUrl, String ollamaModel, String provider,
@@ -52,7 +53,7 @@ public class SetupService {
                            String bionicAnalysisModel, String bionicRefinementModel, String bionicVisionModel,
                            boolean audioEventsEnabled, String audioEventsModel, double audioEventsThreshold,
                            double audioEventsMinDuration, double audioEventsMergeGap,
-                           boolean faceTrackingEnabled) {
+                           boolean faceTrackingEnabled, String renderHwAccel) {
         config.setStoragePath(Paths.get(storagePath).toAbsolutePath().normalize());
         config.setOllamaUrl(ollamaUrl);
         config.setOllamaModel(ollamaModel);
@@ -90,6 +91,9 @@ public class SetupService {
         config.setAudioEventsMinDuration(audioEventsMinDuration);
         config.setAudioEventsMergeGap(audioEventsMergeGap);
         config.setFaceTrackingEnabled(faceTrackingEnabled);
+        if (renderHwAccel != null && !renderHwAccel.isBlank()) {
+            config.setRenderHwAccel(renderHwAccel);
+        }
         config.setTranscriptionProvider(provider);
         config.setConfigured(true);
         config.save();

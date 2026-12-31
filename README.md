@@ -290,6 +290,26 @@ OVC has two studio experiences that share the same server-side edit-config JSON:
 - **Color emoji overlays (optional)** — `python -m pip install "pillow>=10"` enables Pillow rendering of color emoji
   PNGs (using the OS color emoji font, e.g. Segoe UI Emoji/Noto Color Emoji) composited by FFmpeg with per-emoji timing.
   Without Pillow or a color emoji font, native renders gracefully fall back to ASS emoji glyphs (monochrome in libass).
+- **Hardware-accelerated FFmpeg rendering (optional, auto by default)** — `ovc.render.hw-accel` selects the H.264
+  encoder for native MP4 renders: `auto` (default), `none`, `nvenc`, `qsv`, `amf`, `videotoolbox`, `vaapi`.
+  At runtime OVC lists encoders with `ffmpeg -encoders` and probes each candidate with a tiny 4-frame test encode
+  (drivers/containers can list encoders that fail). Platform candidate order and per-vendor encoder args:
+
+  | Platform | Candidate order | Encoder args (quality mapped per vendor) |
+  |---|---|---|
+  | Windows | NVENC → QSV → AMF | NVENC `-preset p5 -tune hq -rc vbr -cq 20`; QSV `-preset medium -global_quality 20`; AMF `-rc cqp -qp_i 20 -qp_p 22 -qp_b 24` |
+  | macOS | VideoToolbox | `-profile:v high -q:v 65` |
+  | Linux | NVENC → QSV → VAAPI | VAAPI `-qp 20` with `format=nv12,hwupload` + `-vaapi_device` (default `/dev/dri/renderD128`, override `OVC_VAAPI_DEVICE`) |
+  | Always fallback | libx264 | `-preset veryfast -crf 20` (software) |
+
+  Optional hardware decode (`-hwaccel cuda` for NVENC, `qsv` for QSV, `d3d11va` for AMF, `videotoolbox` for Apple) is
+  tried first and retried with software decode if it fails. If a hardware encode fails at runtime the server logs a
+  warning and automatically retries the next working candidate, finally libx264. Audio stays AAC unchanged; filters
+  (libass captions, drawtext, xfade, overlay, B-roll) still run on CPU, so speedups come from decode/encode.
+  Setup/Settings show the probe status and active encoder; `GET /api/render/hw-accel[?mode=...]` reports detection,
+  probe results, chain and notes. Render status/log lines include the active encoder (e.g. `h264_nvenc+hwdecode`).
+  WebM/VP9 renders stay on software `libvpx-vp9`. Choosing an unavailable encoder logs a warning and falls back to the
+  auto-selected working candidate.
 
 ### Development
 
@@ -319,7 +339,7 @@ mvn test                       # JUnit unit tests (ASS builder, render command b
 build-uberjar.bat
 
 # Run
-java -jar target/ovc-1.7.0-runner.jar
+java -jar target/ovc-1.8.0-runner.jar
 ```
 
 ### First Run
@@ -354,6 +374,7 @@ All settings are stored in `application.properties` with runtime overrides via t
 | `ovc.analysis.max-suggestions` | `15` | Max clip suggestions per video |
 | `ovc.clip.codec` | `copy` | FFmpeg codec (`copy` = no re-encode) |
 | `ovc.clip.format` | `mp4` | Output container format |
+| `ovc.render.hw-accel` | `auto` | Native render hardware encoder: `auto`, `none`, `nvenc`, `qsv`, `amf`, `videotoolbox`, `vaapi` (probed, falls back to libx264) |
 | `ovc.audio-events.enabled` | `false` | Opt-in AudioSet audio event analysis (laughter, clapping, cheering, applause, music, etc.) |
 | `ovc.audio-events.model` | `MIT/ast-finetuned-audioset-10-10-0.4593` | AST audio-classification model (BSD-3-Clause, ~350MB; cached on first use) |
 | `ovc.audio-events.threshold` | `0.35` | Minimum event confidence score (0–1) |
@@ -389,7 +410,7 @@ OpenVideoClipper/
 │   ├── service/                     # Business logic layer
 │   │   ├── VideoService.java        # Core orchestrator
 │   │   ├── StudioService.java, AiStudioService.java, YtDlpImportService.java, SubtitleImportService.java
-│   │   ├── studio/                  # RenderService, RenderCommandBuilder, AssSubtitleBuilder, FaceTrackService, SfxLibrary
+│   │   ├── studio/                  # RenderService, RenderCommandBuilder, AssSubtitleBuilder, HwAccelProvider/HwAccelService, FaceTrackService, SfxLibrary
 │   │   ├── transcription/           # Provider abstraction (Parakeet, FasterWhisper)
 │   │   ├── analysis/                # AnalysisProvider implementations
 │   │   └── VideoClippingService.java

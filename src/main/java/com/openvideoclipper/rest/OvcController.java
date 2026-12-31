@@ -9,6 +9,8 @@ import com.openvideoclipper.repository.ClipRepository;
 import com.openvideoclipper.repository.SceneBoundaryRepository;
 import com.openvideoclipper.repository.TranscriptionChunkRepository;
 import com.openvideoclipper.service.*;
+import com.openvideoclipper.service.studio.HwAccelProvider;
+import com.openvideoclipper.service.studio.HwAccelService;
 import com.openvideoclipper.service.transcription.TranscriptionProvider.WordTimestamp;
 import com.openvideoclipper.service.transcription.TranscriptionService;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -96,6 +98,9 @@ public class OvcController {
 
     @Inject
     PrerequisiteService prereqService;
+
+    @Inject
+    HwAccelService hwAccelService;
 
     @Inject
     VideoService videoService;
@@ -187,6 +192,7 @@ public class OvcController {
                 .data("pageTitle", "Clippy - Setup")
                 .data("config", config)
                 .data("providerOptions", transcriptionService.getAllProviders())
+                .data("hwAccelStatus", hwAccelService.status(config.getRenderHwAccel()))
                 .data("prereqs", prereqService.checkAll()))
                 .render();
         }
@@ -203,6 +209,7 @@ public class OvcController {
             .data("pageTitle", "Clippy - Setup")
             .data("config", config)
             .data("providerOptions", transcriptionService.getAllProviders())
+            .data("hwAccelStatus", hwAccelService.status(config.getRenderHwAccel()))
             .data("prereqs", prereqService.checkAll()))
             .render();
     }
@@ -245,6 +252,7 @@ public class OvcController {
         @FormParam("audioEventsMinDuration") String audioEventsMinDuration,
         @FormParam("audioEventsMergeGap") String audioEventsMergeGap,
         @FormParam("faceTrackingEnabled") String faceTrackingEnabled,
+        @FormParam("renderHwAccel") String renderHwAccel,
         @FormParam("provider") String provider
     ) {
         if (storagePath == null || storagePath.isBlank()) {
@@ -273,7 +281,8 @@ public class OvcController {
             parseOrDefault(audioEventsThreshold, config.getAudioEventsThreshold()),
             parseOrDefault(audioEventsMinDuration, config.getAudioEventsMinDuration()),
             parseOrDefault(audioEventsMergeGap, config.getAudioEventsMergeGap()),
-            Boolean.parseBoolean(faceTrackingEnabled)
+            Boolean.parseBoolean(faceTrackingEnabled),
+            renderHwAccel != null && !renderHwAccel.isBlank() ? renderHwAccel : config.getRenderHwAccel()
         );
         return Response.seeOther(URI.create("/")).build();
     }
@@ -290,6 +299,7 @@ public class OvcController {
             case "audio-events" -> prereqService.checkAudioEvents();
             case "face-tracking" -> prereqService.checkFaceTracking();
             case "pillow" -> prereqService.checkPillow();
+            case "hw-accel" -> prereqService.checkHardwareAccel();
             default -> new PrerequisiteService.Prerequisite(id, id, false, null, "Unknown");
         };
         return fragmentsPrereqCheck
@@ -413,6 +423,8 @@ public class OvcController {
             .data("saved", saved != null && !saved.isBlank())
             .data("faceTrackingPrereq", prereqService.checkFaceTracking())
             .data("pillowPrereq", prereqService.checkPillow())
+            .data("hardwarePrereq", prereqService.checkHardwareAccel())
+            .data("hwAccelStatus", hwAccelService.status(config.getRenderHwAccel()))
             .data("providerOptions", settingsService.getAllTranscriptionProviders()))
             .render();
     }
@@ -459,7 +471,8 @@ public class OvcController {
             @FormParam("audioEventsThreshold") String audioEventsThreshold,
             @FormParam("audioEventsMinDuration") String audioEventsMinDuration,
             @FormParam("audioEventsMergeGap") String audioEventsMergeGap,
-            @FormParam("faceTrackingEnabled") String faceTrackingEnabled
+            @FormParam("faceTrackingEnabled") String faceTrackingEnabled,
+            @FormParam("renderHwAccel") String renderHwAccel
     ) {
         settingsService.saveSettings(
             llmProvider,
@@ -500,9 +513,33 @@ public class OvcController {
             parseOrDefault(audioEventsThreshold, 0.35),
             parseOrDefault(audioEventsMinDuration, 1.0),
             parseOrDefault(audioEventsMergeGap, 0.5),
-            Boolean.parseBoolean(faceTrackingEnabled)
+            Boolean.parseBoolean(faceTrackingEnabled),
+            renderHwAccel
         );
         return Response.seeOther(java.net.URI.create("/settings?saved=true")).build();
+    }
+
+    @GET
+    @Path("api/render/hw-accel")
+    @Produces(MediaType.APPLICATION_JSON)
+    public Response hwAccelStatus(@QueryParam("mode") String mode) {
+        String requested = mode != null && !mode.isBlank() ? mode : config.getRenderHwAccel();
+        HwAccelService.Status st = hwAccelService.status(requested);
+        Map<String, Object> out = new java.util.LinkedHashMap<>();
+        out.put("configured", config.getRenderHwAccel());
+        out.put("requested", requested);
+        out.put("os", st.osName());
+        out.put("active", st.active().configValue());
+        out.put("activeEncoder", st.active().encoder());
+        out.put("activeLabel", st.active().label());
+        out.put("listed", st.listed().stream().map(HwAccelProvider::configValue).toList());
+        out.put("working", st.working().stream().map(HwAccelProvider::configValue).toList());
+        out.put("chain", st.chain().stream().map(HwAccelProvider::configValue).toList());
+        out.put("notes", st.notes());
+        out.put("summary", st.summary());
+        out.put("detected", st.detectedText());
+        out.put("workingText", st.workingText());
+        return Response.ok(out).build();
     }
 
     private int parseOrDefault(String val, int def) {

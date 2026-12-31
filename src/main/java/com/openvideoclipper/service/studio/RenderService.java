@@ -60,6 +60,7 @@ public class RenderService {
     @Inject FaceTrackService faceTrackService;
     @Inject EmojiRenderService emojiRenderService;
     @Inject SfxLibrary sfxLibrary;
+    @Inject HwAccelService hwAccelService;
     @Inject OvcConfig config;
     @Inject VideoClippingService clippingService;
     @Inject UserTransaction transaction;
@@ -67,6 +68,7 @@ public class RenderService {
     private final ObjectMapper mapper = new ObjectMapper();
     private final Map<UUID, Integer> progressByRender = new ConcurrentHashMap<>();
     private final Map<UUID, String> stageByRender = new ConcurrentHashMap<>();
+    private final Map<UUID, String> encoderByRender = new ConcurrentHashMap<>();
     private final ExecutorService executor = Executors.newFixedThreadPool(2, r -> {
         Thread t = new Thread(r, "ovc-render-worker");
         t.setDaemon(true);
@@ -210,6 +212,8 @@ public class RenderService {
         m.put("coverUrl", done && rec.getCoverPath() != null ? "/api/renders/" + rec.getId() + "/cover" : null);
         m.put("createdAt", rec.getCreatedAt() == null ? null : rec.getCreatedAt().toString());
         m.put("completedAt", rec.getCompletedAt() == null ? null : rec.getCompletedAt().toString());
+        String encoder = encoderByRender.get(rec.getId());
+        if (encoder != null) m.put("encoder", encoder);
         return m;
     }
 
@@ -513,15 +517,71 @@ public class RenderService {
             in.hookText = hookText;
             in.ctaText = cfg.cta;
             in.progressColor = cfg.hi != null ? cfg.hi : "#ffd600";
-            RenderCommandBuilder.Plan plan = RenderCommandBuilder.build(in);
-            Files.writeString(workDir.resolve("filter.txt"), plan.filterScript(), StandardCharsets.UTF_8);
+
+            // Hardware acceleration selection + runtime fallback chain (MP4/H.264 only).
+            List<HwAccelProvider> renderChain = List.of(HwAccelProvider.NONE);
+            if ("webm".equalsIgnoreCase(cfg.format)) {
+                info("[RenderService] Render " + renderId + ": WebM/VP9 output uses software encoding; hardware H.264 skipped");
+            } else {
+                HwAccelProvider.Selection sel = hwAccelService.select(config.getRenderHwAccel());
+                renderChain = sel.chain();
+                info("[RenderService] Render " + renderId + " hardware acceleration config=" + sel.requestedMode()
+                    + " os=" + hwAccelService.osName() + " active=" + sel.active().configValue()
+                    + " chain=" + sel.chain().stream().map(HwAccelProvider::configValue).toList());
+            }
+            List<HwAccelProvider.Attempt> attempts = HwAccelProvider.attempts(renderChain);
 
             progressByRender.put(renderId, 15);
-            stageByRender.put(renderId, "Rendering video");
-            boolean ok = runFfmpeg(renderId, workDir, plan, totalOut);
-            if (!ok) {
+            boolean ok = false;
+            HwAccelProvider.Attempt usedAttempt = null;
+            String finalErr = "FFmpeg render failed";
+            int attemptNo = 0;
+            for (HwAccelProvider.Attempt attempt : attempts) {
+                HwAccelProvider provider = attempt.provider();
+                in.hwAccelProvider = provider;
+                in.useHwDecode = attempt.useHwDecode();
+                in.vaapiDevice = hwAccelService.vaapiDevice();
+                RenderCommandBuilder.Plan plan = RenderCommandBuilder.build(in);
+                Files.writeString(workDir.resolve("filter.txt"), plan.filterScript(), StandardCharsets.UTF_8);
+                String label = provider == HwAccelProvider.NONE
+                    ? "libx264"
+                    : provider.encoder() + (attempt.useHwDecode() ? " + hardware decode" : " + software decode");
+                String encoderTag = provider == HwAccelProvider.NONE
+                    ? "libx264"
+                    : provider.encoder() + (attempt.useHwDecode() ? "+hwdecode" : "");
+                encoderByRender.put(renderId, encoderTag);
+                stageByRender.put(renderId, "Rendering video · " + label);
+                info("[RenderService] Render " + renderId + " encode attempt " + (++attemptNo) + ": " + label);
+                if (runFfmpeg(renderId, workDir, plan, totalOut)) {
+                    ok = true;
+                    usedAttempt = attempt;
+                    break;
+                }
                 String err = lastError.getOrDefault(renderId, "FFmpeg render failed");
-                throw new IllegalStateException(err);
+                if (provider != HwAccelProvider.NONE) {
+                    if (attempt.useHwDecode()) {
+                        warn("[RenderService] Hardware decode failed for " + provider.encoder() + " on render "
+                            + renderId + " — retrying software decode: " + abbreviate(err, 300));
+                    } else {
+                        warn("[RenderService] Hardware encode failed for " + provider.encoder() + " on render "
+                            + renderId + " — trying next fallback: " + abbreviate(err, 300));
+                    }
+                } else {
+                    finalErr = err;
+                }
+            }
+            if (!ok || usedAttempt == null) {
+                throw new IllegalStateException(finalErr);
+            }
+            String usedTag = usedAttempt.provider() == HwAccelProvider.NONE
+                ? "libx264"
+                : usedAttempt.provider().encoder() + (usedAttempt.useHwDecode() ? "+hwdecode" : "");
+            encoderByRender.put(renderId, usedTag);
+            if (usedAttempt.provider() != renderChain.get(0)) {
+                warn("[RenderService] Render " + renderId + " fell back to " + usedTag
+                    + " (preferred " + renderChain.get(0).configValue() + " failed)");
+            } else {
+                info("[RenderService] Render " + renderId + " encoded with " + usedTag);
             }
 
             // Cover PNG
