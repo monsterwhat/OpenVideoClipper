@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.DoubleUnaryOperator;
 
 /**
  * Generates ASS subtitle files (libass) and SRT sidecars from OVC word
@@ -56,9 +57,18 @@ public class AssSubtitleBuilder {
         public boolean cta = false;
         public String ctaText = "";
         public String ctaColor = "#ffd600";
+        /** When true, omit ASS emoji dialogue events and expose EmojiCue list for PNG overlays. */
+        public boolean emojiAsOverlay = false;
     }
 
-    public record Result(String ass, String srt, int captionGroups) {}
+    /** One Canvas-style above-caption emoji cue, in output-frame coordinates/times. */
+    public record EmojiCue(String emoji, double start, double end, int centerX, int centerY, int fontSize) {}
+
+    public record Result(String ass, String srt, int captionGroups, List<EmojiCue> emojiCues) {
+        public Result(String ass, String srt, int captionGroups) {
+            this(ass, srt, captionGroups, List.of());
+        }
+    }
 
     private static class Tpl {
         final String key, name, font;
@@ -87,40 +97,41 @@ public class AssSubtitleBuilder {
 
     private static final Map<String, Tpl> TEMPLATES = new LinkedHashMap<>();
     static {
-        // Mirrors TEMPLATES in vendored studio/app.js (v1.9.2).
-        TEMPLATES.put("hustle", new Tpl("hustle", "Hustle", "Arial Black", true, 3, true, false,
+        // Mirrors TEMPLATES in vendored studio/app.js (v1.9.2). Font families are
+        // the bundled OFL fonts under resources/fonts (extracted by NativeFonts).
+        TEMPLATES.put("hustle", new Tpl("hustle", "Hustle", NativeFonts.MONTSERRAT_BLACK, true, 3, true, false,
             0.20, 0.06, "pop", 1.0, 0.10, 0, 0, 1.2,
             false, false, false, false, false, false, false, false, true, true, false,
             "#ffd600", "#2bff88"));
-        TEMPLATES.put("bounce", new Tpl("bounce", "Bounce", "Impact", false, 2, true, false,
+        TEMPLATES.put("bounce", new Tpl("bounce", "Bounce", NativeFonts.LUCKIEST_GUY, false, 2, true, false,
             0.24, 0.09, "pop", 1.12, 0.16, 0.10, 0, 1.2,
             false, false, false, false, false, false, false, false, true, true, true,
             "#ffe600", "#39ff6a"));
-        TEMPLATES.put("highlight", new Tpl("highlight", "Highlighter", "Arial Black", true, 3, true, false,
+        TEMPLATES.put("highlight", new Tpl("highlight", "Highlighter", NativeFonts.ARCHIVO_BLACK, true, 3, true, false,
             0.13, 0, "pop", 1.0, 0.06, 0, 0, 1.2,
             true, true, false, false, false, false, false, false, false, false, false,
             "#a6ff00", "#ff6a3d"));
-        TEMPLATES.put("neon", new Tpl("neon", "Neon", "Segoe UI", true, 3, false, false,
+        TEMPLATES.put("neon", new Tpl("neon", "Neon", NativeFonts.POPPINS_EXTRABOLD, true, 3, false, false,
             0, 0.03, "fade", 1.0, 0.06, 0, 0, 1.2,
             false, false, true, false, false, false, false, false, true, false, false,
             "#00e5ff", "#ff3df0"));
-        TEMPLATES.put("deepdive", new Tpl("deepdive", "Deep Dive", "Segoe UI", true, 6, false, true,
+        TEMPLATES.put("deepdive", new Tpl("deepdive", "Deep Dive", NativeFonts.POPPINS_BOLD, true, 6, false, true,
             0, 0.05, "slide", 0.86, 0, 0, 0, 1.22,
             false, false, false, false, false, false, false, true, true, false, false,
             "#6ef3ff", "#ffd23f"));
-        TEMPLATES.put("karaoke", new Tpl("karaoke", "Karaoke", "Arial", true, 5, false, false,
+        TEMPLATES.put("karaoke", new Tpl("karaoke", "Karaoke", NativeFonts.MONTSERRAT_EXTRABOLD, true, 5, false, false,
             0.16, 0, "fade", 0.9, 0, 0, 0, 1.2,
             false, false, false, true, false, false, false, false, false, false, false,
             "#19e08a", "#ffd23f"));
-        TEMPLATES.put("cinema", new Tpl("cinema", "Cinema", "Arial Narrow", true, 3, true, false,
+        TEMPLATES.put("cinema", new Tpl("cinema", "Cinema", NativeFonts.BEBAS_NEUE, false, 3, true, false,
             0, 0.08, "none", 1.35, 0, 0, 0.04, 1.0,
             false, false, false, false, false, false, true, false, false, false, false,
             "#ffcc33", "#ff5a36"));
-        TEMPLATES.put("marker", new Tpl("marker", "Marker", "Comic Sans MS", true, 3, false, false,
+        TEMPLATES.put("marker", new Tpl("marker", "Marker", NativeFonts.PERMANENT_MARKER, false, 3, false, false,
             0.14, 0, "pop", 1.0, 0.08, 0, 0, 1.2,
             false, false, false, false, true, false, false, false, false, false, false,
             "#ffe14d", "#ff4d6d"));
-        TEMPLATES.put("clean", new Tpl("clean", "Clean", "Segoe UI", true, 7, false, false,
+        TEMPLATES.put("clean", new Tpl("clean", "Clean", NativeFonts.FIGTREE, true, 7, false, false,
             0, 0, "fade", 0.78, 0, 0, 0, 1.3,
             false, false, false, false, false, true, false, false, true, false, false,
             "#ffe14d", "#7dffb2"));
@@ -139,6 +150,66 @@ public class AssSubtitleBuilder {
     public static String templateLabel(String key) {
         Tpl t = TEMPLATES.getOrDefault(key, TEMPLATES.get("hustle"));
         return t.name;
+    }
+
+    /**
+     * Shared template metadata used by the native Studio live preview (served
+     * inside the studio boot JSON) so preview and renderer don't duplicate
+     * template constants.
+     */
+    public static List<Map<String, Object>> templateSpecs() {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Tpl t : TEMPLATES.values()) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("key", t.key);
+            m.put("name", t.name);
+            m.put("per", t.per);
+            m.put("upper", t.upper);
+            m.put("lower", t.lower);
+            m.put("font", t.font);
+            m.put("previewFamily", previewFamily(t.font));
+            m.put("previewWeight", previewWeight(t.font));
+            m.put("scale", t.scale);
+            m.put("stroke", t.stroke);
+            m.put("shadow", t.shadow);
+            m.put("entry", t.entry);
+            m.put("activeScale", t.activeScale);
+            m.put("kwScale", t.kwScale);
+            m.put("spacing", t.spacing);
+            m.put("lineHeight", t.lineHeight);
+            m.put("box", t.box);
+            m.put("boxTextBlack", t.boxTextBlack);
+            m.put("glow", t.glow);
+            m.put("wipe", t.wipe);
+            m.put("underline", t.underline);
+            m.put("pill", t.pill);
+            m.put("reveal", t.reveal);
+            m.put("dim", t.dim);
+            m.put("activeColor", t.activeColor);
+            m.put("altKw", t.altKw);
+            m.put("tilt", t.tilt);
+            m.put("hi", t.hi);
+            m.put("hi2", t.hi2);
+            out.add(m);
+        }
+        return out;
+    }
+
+    private static String previewFamily(String nativeFamily) {
+        if (NativeFonts.MONTSERRAT_BLACK.equals(nativeFamily)
+                || NativeFonts.MONTSERRAT_EXTRABOLD.equals(nativeFamily)) return "Montserrat";
+        if (NativeFonts.POPPINS_BOLD.equals(nativeFamily)
+                || NativeFonts.POPPINS_EXTRABOLD.equals(nativeFamily)) return "Poppins";
+        return nativeFamily;
+    }
+
+    private static int previewWeight(String nativeFamily) {
+        if (NativeFonts.MONTSERRAT_BLACK.equals(nativeFamily)) return 900;
+        if (NativeFonts.MONTSERRAT_EXTRABOLD.equals(nativeFamily)) return 800;
+        if (NativeFonts.POPPINS_BOLD.equals(nativeFamily)) return 700;
+        if (NativeFonts.POPPINS_EXTRABOLD.equals(nativeFamily)) return 800;
+        if (NativeFonts.FIGTREE.equals(nativeFamily)) return 700;
+        return 400;
     }
 
     private static class CWord {
@@ -181,10 +252,12 @@ public class AssSubtitleBuilder {
         }
 
         private FontMetrics fm(String family, boolean bold, int size) {
-            String key = family + "|" + bold + "|" + size;
+            String key = family + "|" + size;
             FontMetrics out = cache.get(key);
             if (out == null) {
-                g.setFont(new Font(family, bold ? Font.BOLD : Font.PLAIN, Math.max(1, size)));
+                Font base = NativeFonts.awtFont(family);
+                if (base == null) base = new Font(family, bold ? Font.BOLD : Font.PLAIN, 1);
+                g.setFont(base.deriveFont((float) Math.max(1, size)));
                 out = g.getFontMetrics();
                 cache.put(key, out);
             }
@@ -307,7 +380,7 @@ public class AssSubtitleBuilder {
         // size as the width proxy.
         int baseSize = (int) Math.round(width * 0.088 * (Math.max(1, opt.size) / 100.0) * tpl.scale);
         baseSize = Math.max(18, baseSize);
-        int assSize = assFontSize(baseSize, tpl.font, tpl.bold);
+        int assSize = assFontSize(baseSize, tpl.font);
         int marginH = (int) Math.round(width * 0.08);
         int marginV = (int) Math.round(height * 0.04);
         int posY = (int) Math.round(height * (Math.max(10, Math.min(95, opt.pos)) / 100.0));
@@ -333,22 +406,22 @@ public class AssSubtitleBuilder {
             String captionSecondary = tpl.wipe ? fg : fg;
             appendStyle(ass, "Caption", tpl.font, assSize,
                 assColour(captionPrimary, "00"), assColour(captionSecondary, "00"),
-                assColour("#000000", "00"), "&H73000000", tpl.bold, false,
+                assColour("#000000", "00"), "&H73000000", false, false,
                 1, outlinePx, shadowPx, 5, marginH, marginH, marginV);
             appendStyle(ass, "Box", tpl.font, assSize,
                 assColour("#000000", "00"), assColour("#000000", "00"),
-                assColour(hi, "00"), "&H73000000", tpl.bold, false,
+                assColour(hi, "00"), "&H73000000", false, false,
                 3, Math.max(2, (int) Math.round(baseSize * 0.28)), 0, 5, marginH, marginH, marginV);
 
             int hookSize = Math.max(16, (int) Math.round(width * 0.062));
-            appendStyle(ass, "Hook", "Arial Black", assFontSize(hookSize, "Arial Black", true),
+            appendStyle(ass, "Hook", NativeFonts.ARCHIVO_BLACK, assFontSize(hookSize, NativeFonts.ARCHIVO_BLACK),
                 assColour("#0b0b0b", "00"), assColour("#0b0b0b", "00"),
-                assColour("#000000", "00"), "&H00000000", true, false,
+                assColour("#000000", "00"), "&H00000000", false, false,
                 1, 0, 0, 5, marginH, marginH, marginV);
             int ctaSize = Math.max(14, (int) Math.round(width * 0.05));
-            appendStyle(ass, "CTA", "Segoe UI", assFontSize(ctaSize, "Segoe UI", true),
+            appendStyle(ass, "CTA", NativeFonts.POPPINS_EXTRABOLD, assFontSize(ctaSize, NativeFonts.POPPINS_EXTRABOLD),
                 assColour("#0b0b0b", "00"), assColour("#0b0b0b", "00"),
-                assColour("#000000", "00"), "&H00000000", true, false,
+                assColour("#000000", "00"), "&H00000000", false, false,
                 1, 0, 0, 5, marginH, marginH, marginV);
             ass.append("\n[Events]\n");
             ass.append("Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n");
@@ -367,21 +440,22 @@ public class AssSubtitleBuilder {
 
             // ---- Caption groups ----
             int dialogueGroups = 0;
+            List<EmojiCue> emojiCues = new ArrayList<>();
             for (int gi = 0; gi < groups.size(); gi++) {
                 Group g = groups.get(gi);
                 if (g.showEnd <= g.showStart) continue;
                 if (tpl.wipe) {
                     renderKaraokeGroup(ass, metrics, width, height, clipStart, outDur, g, tpl,
-                        baseSize, fg, hi, hi2, marginH, marginV, posY);
+                        baseSize, fg, hi, hi2, marginH, marginV, posY, emojiCues, opt.emojiAsOverlay);
                 } else {
                     renderGroup(ass, metrics, width, height, clipStart, outDur, g, tpl,
-                        baseSize, fg, hi, hi2, marginH, marginV, posY, gi);
+                        baseSize, fg, hi, hi2, marginH, marginV, posY, gi, emojiCues, opt.emojiAsOverlay);
                 }
                 dialogueGroups++;
             }
 
             String srt = buildSrt(groups, clipStart, clipEnd);
-            return new Result(ass.toString(), srt, dialogueGroups);
+            return new Result(ass.toString(), srt, dialogueGroups, emojiCues);
         } finally {
             metrics.close();
         }
@@ -390,10 +464,10 @@ public class AssSubtitleBuilder {
     private static void renderHook(StringBuilder ass, TextMetrics metrics, int W, int H,
                                    double hookEnd, String text, String hi, int size) {
         String upper = text.toUpperCase(Locale.ROOT);
-        List<String> lines = wrapText(metrics, "Arial Black", true, size,
+        List<String> lines = wrapText(metrics, NativeFonts.ARCHIVO_BLACK, false, size,
             upper, W * 0.78, 0);
         double maxW = 0;
-        for (String l : lines) maxW = Math.max(maxW, metrics.width("Arial Black", true, size, l, 0));
+        for (String l : lines) maxW = Math.max(maxW, metrics.width(NativeFonts.ARCHIVO_BLACK, false, size, l, 0));
         int lineH = (int) Math.round(size * 1.18);
         int boxH = lines.size() * lineH + (int) Math.round(size * 0.9);
         int boxW = (int) Math.round(maxW + size * 1.4);
@@ -401,9 +475,9 @@ public class AssSubtitleBuilder {
             int shrunk = Math.max(12, (int) Math.floor(size * (W * 0.92) / boxW));
             if (shrunk < size) {
                 size = shrunk;
-                lines = wrapText(metrics, "Arial Black", true, size, upper, W * 0.78, 0);
+                lines = wrapText(metrics, NativeFonts.ARCHIVO_BLACK, false, size, upper, W * 0.78, 0);
                 maxW = 0;
-                for (String l : lines) maxW = Math.max(maxW, metrics.width("Arial Black", true, size, l, 0));
+                for (String l : lines) maxW = Math.max(maxW, metrics.width(NativeFonts.ARCHIVO_BLACK, false, size, l, 0));
                 lineH = (int) Math.round(size * 1.18);
                 boxH = lines.size() * lineH + (int) Math.round(size * 0.9);
                 boxW = (int) Math.round(maxW + size * 1.4);
@@ -422,8 +496,8 @@ public class AssSubtitleBuilder {
         shapeEvent(ass, 0, 0, hookEnd, accentPath, hi, "00", hookEnd >= 3.2 ? 400 : 0);
         String txt = String.join("\n", lines);
         String tags = "{\\an5\\pos(" + cx + "," + cy + ")\\frz" + fmt1(deg)
-            + "\\fs" + assFontSize(size, "Arial Black", true)
-            + "\\fscx70\\fscy70\\t(0,260,\\fscx100\\fscy100)"
+            + "\\fs" + assFontSize(size, NativeFonts.ARCHIVO_BLACK)
+            + scaleChainTags(u -> Math.max(0.05, easeOutBack(u)), 350)
             + "\\fad(120," + (hookEnd >= 3.2 ? 400 : 0) + ")}";
         ass.append("Dialogue: 2,").append(assTime(0)).append(",").append(assTime(hookEnd))
            .append(",Hook,,0,0,0,,").append(tags).append(escapeAss(txt)).append("\n");
@@ -431,11 +505,11 @@ public class AssSubtitleBuilder {
 
     private static void renderCta(StringBuilder ass, TextMetrics metrics, int W, int H,
                                   double outDur, double start, String text, String color, int size) {
-        double tw = metrics.width("Segoe UI", true, size, text, 0);
+        double tw = metrics.width(NativeFonts.POPPINS_EXTRABOLD, false, size, text, 0);
         double maxTextW = W * 0.84;
         if (tw > maxTextW) {
             size = Math.max(10, (int) Math.floor(size * maxTextW / tw));
-            tw = metrics.width("Segoe UI", true, size, text, 0);
+            tw = metrics.width(NativeFonts.POPPINS_EXTRABOLD, false, size, text, 0);
         }
         int boxW = (int) Math.round(tw + size * 1.6);
         int boxH = (int) Math.round(size * 2.0);
@@ -444,7 +518,7 @@ public class AssSubtitleBuilder {
         String path = roundedRectPath(cx - boxW / 2.0, cy - boxH / 2.0, boxW, boxH, boxH / 2.0);
         shapeEvent(ass, 0, start, outDur, path, color, "00", 0);
         String tags = "{\\an5\\move(" + cx + "," + (cy + (int) Math.round(H * 0.08)) + ","
-            + cx + "," + cy + ",0,400)\\fs" + assFontSize(size, "Segoe UI", true) + "\\fad(250,0)}";
+            + cx + "," + cy + ",0,400)\\fs" + assFontSize(size, NativeFonts.POPPINS_EXTRABOLD) + "\\fad(250,0)}";
         ass.append("Dialogue: 2,").append(assTime(start)).append(",").append(assTime(outDur))
            .append(",CTA,,0,0,0,,").append(tags).append(escapeAss(text)).append("\n");
     }
@@ -452,7 +526,8 @@ public class AssSubtitleBuilder {
     private static void renderKaraokeGroup(StringBuilder ass, TextMetrics metrics, int W, int H,
                                            double clipStart, double outDur, Group g, Tpl tpl,
                                            int size, String fg, String hi, String hi2,
-                                           int marginH, int marginV, int posY) {
+                                           int marginH, int marginV, int posY,
+                                           List<EmojiCue> emojiCues, boolean emojiAsOverlay) {
         double gs = g.showStart, ge = g.showEnd;
         double cy = clampY(posY, 1, size * tpl.lineHeight, H, marginV);
         double space = metrics.width(tpl.font, tpl.bold, size, " ", 0) + size * tpl.activeScale * 1.3;
@@ -492,13 +567,15 @@ public class AssSubtitleBuilder {
         String tags = "{\\an5\\pos(" + (W / 2) + "," + (int) Math.round(cyAdj) + ")\\fad(" + fade + ",0)}";
         ass.append("Dialogue: 2,").append(assTime(gs)).append(",").append(assTime(ge))
            .append(",Caption,,0,0,0,,").append(tags).append(text).append("\n");
-        emitEmoji(ass, W, size, lh, g, gs, ge, cyAdj, lines.size(), tpl, clipStart);
+        emitEmoji(ass, W, size, lh, g, gs, ge, cyAdj, lines.size(), tpl, clipStart,
+            emojiCues, emojiAsOverlay);
     }
 
     private static void renderGroup(StringBuilder ass, TextMetrics metrics, int W, int H,
                                     double clipStart, double outDur, Group g, Tpl tpl,
                                     int size, String fg, String hi, String hi2,
-                                    int marginH, int marginV, int posY, int groupIndex) {
+                                    int marginH, int marginV, int posY, int groupIndex,
+                                    List<EmojiCue> emojiCues, boolean emojiAsOverlay) {
         double gs = g.showStart, ge = g.showEnd;
         double cy = clampY(posY, 1, size * tpl.lineHeight, H, marginV);
         double space = Math.max(metrics.width(tpl.font, tpl.bold, size, " ", 0), size * 0.28)
@@ -541,8 +618,7 @@ public class AssSubtitleBuilder {
             List<Double> lineMw = new ArrayList<>();
             double lineW = 0;
             for (CWord cw : line) {
-                double mw = metrics.width(tpl.font, tpl.bold, size, cw.display, size * tpl.spacing)
-                    * widthScale(tpl);
+                double mw = metrics.width(tpl.font, tpl.bold, size, cw.display, size * tpl.spacing);
                 lineMw.add(mw);
                 lineW += mw + space;
             }
@@ -578,11 +654,8 @@ public class AssSubtitleBuilder {
             CWord em = g.words.get(emojiIndex);
             double es = Math.max(gs, em.start - clipStart - 0.05);
             if (es < ge) {
-                String tags = "{\\an5\\pos(" + (int) Math.round(emojiX) + "," + (int) Math.round(emojiY)
-                    + ")\\fnSegoe UI Emoji\\fs" + assFontSize((int) Math.round(size * 1.6), "Segoe UI", true)
-                    + "\\bord0\\shad0\\fscx80\\fscy80\\t(0,200,\\fscx100\\fscy100)\\frz-4\\fad(80,0)}";
-                ass.append("Dialogue: 3,").append(assTime(es)).append(",").append(assTime(ge))
-                   .append(",Caption,,0,0,0,,").append(tags).append(escapeAss(em.emoji)).append("\n");
+                addEmojiCueAndMaybeDialogue(ass, em, es, ge, emojiX, emojiY, size,
+                    emojiCues, emojiAsOverlay);
             }
         }
 
@@ -609,14 +682,9 @@ public class AssSubtitleBuilder {
                     // Cinema: words appear as they are spoken with a pop-in.
                     double start = ws;
                     if (start < ge) {
-                        double xs = widthScale(tpl);
-                        int scXPct = (int) Math.round(baseScale * 50 * xs);
-                        int scYPct = (int) Math.round(baseScale * 50);
-                        int endXPct = (int) Math.round(baseScale * 100 * xs);
-                        int endYPct = (int) Math.round(baseScale * 100);
+                        double bs = baseScale;
                         String tags = baseTags(tx, ty, tiltDeg, tpl, size,
-                            "\\fscx" + scXPct + "\\fscy" + scYPct
-                                + "\\t(0,180,\\fscx" + endXPct + "\\fscy" + endYPct + ")"
+                            scaleChainTags(u -> bs * (0.5 + 0.5 * easeOutBack(u)), 180)
                                 + "\\fad(80,0)\\1c" + assColourBgr(baseColor));
                         emitWord(ass, 2, start, ge, tags, cw.display);
                     }
@@ -701,12 +769,10 @@ public class AssSubtitleBuilder {
                                         boolean dim, boolean activeBox) {
         if (end <= start + 0.01) return;
         boolean atGroupStart = Math.abs(start - gs) < 0.02;
-        double startScale = baseScale;
-        double endScale = targetScale > 0 ? targetScale : baseScale;
         boolean popEntry = atGroupStart && "pop".equals(tpl.entry);
         boolean fadeEntry = atGroupStart && "fade".equals(tpl.entry);
         boolean slideEntry = atGroupStart && "slide".equals(tpl.entry);
-        if (popEntry) startScale = endScale * 0.75;
+        boolean activePop = targetScale > 0 && Math.abs(targetScale - baseScale) > 1e-4;
         StringBuilder tags = new StringBuilder("{");
         tags.append("\\an5");
         if (slideEntry) {
@@ -718,19 +784,19 @@ public class AssSubtitleBuilder {
         }
         if (Math.abs(tiltDeg) > 0.01) tags.append("\\frz").append(fmt1(tiltDeg));
         if (tpl.spacing > 0) tags.append("\\fsp").append(Math.round(size * tpl.spacing));
-        double xs = widthScale(tpl);
-        int startPct = (int) Math.round(startScale * 100);
-        int startYPct = startPct;
-        int endPct = (int) Math.round(endScale * 100);
-        int startXPct = (int) Math.round(startScale * 100 * xs);
-        int endXPct = (int) Math.round(endScale * 100 * xs);
-        if (startPct != 100 || endPct != 100 || Math.abs(xs - 1.0) > 0.001) {
-            tags.append("\\fscx").append(startXPct).append("\\fscy").append(startYPct);
-            if (endPct != startPct || endXPct != startXPct) {
-                int dur = popEntry ? 220 : 160;
-                tags.append("\\t(0,").append(dur).append(",\\fscx").append(endXPct)
-                    .append("\\fscy").append(endPct).append(")");
-            }
+        if (popEntry || activePop) {
+            double bs = baseScale;
+            double activeAmt = activePop ? Math.max(0, targetScale / baseScale - 1.0) : 0.0;
+            int dur = popEntry ? 220 : 160;
+            tags.append(scaleChainTags(u -> {
+                double b = easeOutBack(u);
+                double entry = popEntry ? (0.75 + 0.25 * b) : 1.0;
+                double active = activePop ? (1.0 + activeAmt * b) : 1.0;
+                return bs * entry * active;
+            }, dur));
+        } else if (Math.abs(baseScale - 1.0) > 1e-4) {
+            int pct = (int) Math.round(baseScale * 100);
+            tags.append("\\fscx").append(pct).append("\\fscy").append(pct);
         }
         if (fadeEntry) tags.append("\\fad(150,0)");
         if (slideEntry) tags.append("\\fad(160,0)");
@@ -764,11 +830,13 @@ public class AssSubtitleBuilder {
         tags.append("\\an5\\pos(").append(Math.round(x)).append(",").append(Math.round(y)).append(")");
         if (Math.abs(tiltDeg) > 0.01) tags.append("\\frz").append(fmt1(tiltDeg));
         if (tpl.spacing > 0) tags.append("\\fsp").append(Math.round(size * tpl.spacing));
-        int sPct = (int) Math.round(startScale * 100);
-        int ePct = (int) Math.round(endScale * 100);
-        if (sPct != 100 || ePct != 100) {
+        if (Math.abs(endScale - startScale) > 1e-4) {
+            double ratio = endScale / Math.max(0.01, startScale);
+            double ss = startScale;
+            tags.append(scaleChainTags(u -> ss * (1.0 + (ratio - 1.0) * easeOutBack(u)), 160));
+        } else if (Math.abs(startScale - 1.0) > 1e-4) {
+            int sPct = (int) Math.round(startScale * 100);
             tags.append("\\fscx").append(sPct).append("\\fscy").append(sPct);
-            if (ePct != sPct) tags.append("\\t(0,160,\\fscx").append(ePct).append("\\fscy").append(ePct).append(")");
         }
         tags.append("\\1c").append(assColourBgr(glowColor))
             .append("\\3c").append(assColourBgr(glowColor))
@@ -798,7 +866,8 @@ public class AssSubtitleBuilder {
 
     private static void emitEmoji(StringBuilder ass, int W, int size, int lh, Group g,
                                   double gs, double ge, double cyAdj, int lineCount,
-                                  Tpl tpl, double clipStart) {
+                                  Tpl tpl, double clipStart,
+                                  List<EmojiCue> emojiCues, boolean emojiAsOverlay) {
         int emojiIndex = -1;
         for (int i = 0; i < g.words.size(); i++) {
             if (g.words.get(i).emoji != null) { emojiIndex = i; break; }
@@ -809,40 +878,84 @@ public class AssSubtitleBuilder {
         if (es >= ge) return;
         double emojiX = W / 2.0;
         double emojiY = cyAdj - (lineCount - 1) * lh / 2.0 - lh * 0.55 - size * 0.95;
+        addEmojiCueAndMaybeDialogue(ass, em, es, ge, emojiX, emojiY, size,
+            emojiCues, emojiAsOverlay);
+    }
+
+    private static void addEmojiCueAndMaybeDialogue(StringBuilder ass, CWord em,
+                                                    double es, double ge,
+                                                    double emojiX, double emojiY, int size,
+                                                    List<EmojiCue> emojiCues,
+                                                    boolean emojiAsOverlay) {
+        if (emojiCues != null) {
+            emojiCues.add(new EmojiCue(em.emoji, es, ge,
+                (int) Math.round(emojiX), (int) Math.round(emojiY),
+                Math.max(10, (int) Math.round(size * 1.5))));
+        }
+        if (emojiAsOverlay) return;
         String tags = "{\\an5\\pos(" + (int) Math.round(emojiX) + "," + (int) Math.round(emojiY)
-            + ")\\fnSegoe UI Emoji\\fs" + assFontSize((int) Math.round(size * 1.6), "Segoe UI", true)
-            + "\\bord0\\shad0\\fscx80\\fscy80\\t(0,200,\\fscx100\\fscy100)\\frz-4\\fad(80,0)}";
+            + ")\\fnSegoe UI Emoji\\fs" + assFontSize((int) Math.round(size * 1.6), "Segoe UI Emoji")
+            + "\\bord0\\shad0"
+            + scaleChainTags(u -> Math.max(0.05, easeOutBack(u)), 300)
+            + "\\frz-4\\fad(80,0)}";
         ass.append("Dialogue: 3,").append(assTime(es)).append(",").append(assTime(ge))
            .append(",Caption,,0,0,0,,").append(tags).append(escapeAss(em.emoji)).append("\n");
     }
 
     /**
-     * Ratio of libass-rendered glyph width to Java AWT width for the system
-     * fonts used by the caption templates (measured with FFmpeg/libass). Using
-     * the inverse for style size makes per-word ASS events line up with the
-     * Canvas-metric layout instead of leaving wide gaps.
+     * FFmpeg/libass (DirectWrite/GDI on Windows) renders each TTF at a
+     * font-specific fraction of the ASS style Fontsize (measured by rendering
+     * "WELCOME" with our bundled fonts and comparing glyph bounds to the font's
+     * design metrics). Map each bundled family's scale back to 1.0 so native
+     * glyph advances and heights match the Canvas font size.
      */
-    /** Per-template horizontal compression to match narrower Canvas fonts (e.g. Bebas Neue). */
-    private static double widthScale(Tpl tpl) {
-        return "cinema".equals(tpl.key) ? 0.82 : 1.0;
+    private static final Map<String, Double> NATIVE_FONT_SCALE = Map.ofEntries(
+        Map.entry(NativeFonts.ANTON, 0.577),
+        Map.entry(NativeFonts.ARCHIVO_BLACK, 0.743),
+        Map.entry(NativeFonts.BANGERS, 0.568),
+        Map.entry(NativeFonts.BEBAS_NEUE, 0.775),
+        Map.entry(NativeFonts.FIGTREE, 0.837),
+        Map.entry(NativeFonts.LUCKIEST_GUY, 0.815),
+        Map.entry(NativeFonts.MONTSERRAT_BLACK, 0.641),
+        Map.entry(NativeFonts.MONTSERRAT_EXTRABOLD, 0.643),
+        Map.entry(NativeFonts.PERMANENT_MARKER, 0.706),
+        Map.entry(NativeFonts.POPPINS_BOLD, 0.570),
+        Map.entry(NativeFonts.POPPINS_EXTRABOLD, 0.567),
+        Map.entry("Segoe UI Emoji", 0.75)
+    );
+
+    private static int assFontSize(int canvasSize, String font) {
+        double scale = NATIVE_FONT_SCALE.getOrDefault(font == null ? "" : font, 0.70);
+        return Math.max(8, (int) Math.round(canvasSize / scale));
     }
 
-    private static double nativeFontRatio(String font, boolean bold) {
-        if (font == null) return 0.78;
-        return switch (font.toLowerCase(Locale.ROOT)) {
-            case "arial black" -> 0.68;
-            case "impact" -> 0.82;
-            case "segoe ui" -> 0.75;
-            case "arial" -> 0.88;
-            case "arial narrow" -> 0.87;
-            case "comic sans ms" -> 0.71;
-            default -> 0.78;
-        };
+    private static double easeOutBack(double x) {
+        double t = Math.max(0, Math.min(1, x));
+        double c1 = 1.70158, c3 = c1 + 1;
+        return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
     }
 
-    private static int assFontSize(int canvasSize, String font, boolean bold) {
-        double ratio = Math.max(0.5, nativeFontRatio(font, bold));
-        return Math.max(8, (int) Math.round(canvasSize / ratio));
+    /**
+     * Builds a multi-\t ASS scale animation sampled from {@code fn(x)} at
+     * x=0,0.2,0.4,0.6,0.8,1. libass runs multiple sequential \t transforms,
+     * giving easeOutBack overshoot instead of a linear ramp.
+     */
+    private static String scaleChainTags(DoubleUnaryOperator fn, int durationMs) {
+        double[] xs = {0.0, 0.2, 0.4, 0.6, 0.8, 1.0};
+        int[] pcts = new int[xs.length];
+        for (int i = 0; i < xs.length; i++) {
+            pcts[i] = Math.max(1, (int) Math.round(fn.applyAsDouble(xs[i]) * 100));
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("\\fscx").append(pcts[0]).append("\\fscy").append(pcts[0]);
+        for (int i = 1; i < xs.length; i++) {
+            if (pcts[i] == pcts[i - 1]) continue;
+            int t0 = (int) Math.round(xs[i - 1] * durationMs);
+            int t1 = (int) Math.round(xs[i] * durationMs);
+            sb.append("\\t(").append(t0).append(",").append(t1)
+              .append(",\\fscx").append(pcts[i]).append("\\fscy").append(pcts[i]).append(")");
+        }
+        return sb.toString();
     }
 
     private static double clampY(double posY, int lines, double lineHeight, int H, int marginV) {
@@ -871,9 +984,8 @@ public class AssSubtitleBuilder {
         List<List<CWord>> lines = new ArrayList<>();
         List<CWord> line = new ArrayList<>();
         double lw = 0;
-        double xs = widthScale(tpl);
         for (CWord cw : words) {
-            double mw = metrics.width(tpl.font, tpl.bold, size, cw.display, size * tpl.spacing) * xs;
+            double mw = metrics.width(tpl.font, tpl.bold, size, cw.display, size * tpl.spacing);
             if (lw + mw > maxW && !line.isEmpty()) {
                 lines.add(line);
                 line = new ArrayList<>();
@@ -889,11 +1001,10 @@ public class AssSubtitleBuilder {
     private static double maxLineWidth(TextMetrics metrics, List<List<CWord>> lines, Tpl tpl,
                                        int size, double space) {
         double max = 0;
-        double xs = widthScale(tpl);
         for (List<CWord> line : lines) {
             double w = 0;
             for (CWord cw : line) {
-                w += metrics.width(tpl.font, tpl.bold, size, cw.display, size * tpl.spacing) * xs + space;
+                w += metrics.width(tpl.font, tpl.bold, size, cw.display, size * tpl.spacing) + space;
             }
             max = Math.max(max, Math.max(0, w - space));
         }

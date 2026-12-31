@@ -58,6 +58,7 @@ public class RenderService {
     @Inject RenderRecordRepository renderRepo;
     @Inject StudioService studioService;
     @Inject FaceTrackService faceTrackService;
+    @Inject EmojiRenderService emojiRenderService;
     @Inject SfxLibrary sfxLibrary;
     @Inject OvcConfig config;
     @Inject VideoClippingService clippingService;
@@ -339,7 +340,9 @@ public class RenderService {
             double sourceAspect = sourceW / Math.max(1, sourceH);
             double targetAspect = (double) W / Math.max(1, H);
             boolean needsCrop = Math.abs(sourceAspect - targetAspect) > 0.01;
-            if (splitLayout || (("auto".equals(cfg.layout) || "fill".equals(cfg.layout)) && needsCrop)) {
+            if (!config.isFaceTrackingEnabled()) {
+                if (splitLayout) stageByRender.put(renderId, "Split layout (face tracking disabled)");
+            } else if (splitLayout || (("auto".equals(cfg.layout) || "fill".equals(cfg.layout)) && needsCrop)) {
                 progressByRender.put(renderId, 8);
                 stageByRender.put(renderId, "Tracking faces");
                 FaceTrackService.TrackResult track = faceTrackService.track(jobId, sourcePath);
@@ -404,6 +407,17 @@ public class RenderService {
             workDir = config.getProjectRendersPath(jobId).resolve(renderId.toString());
             Files.createDirectories(workDir);
 
+            // Extract bundled OFL fonts for libass fontsdir + drawtext fontfile.
+            Map<String, Path> extractedFonts = NativeFonts.extractAll(workDir.resolve("fonts"));
+            Map<String, String> bundledFontFiles = new HashMap<>();
+            for (Map.Entry<String, Path> fe : extractedFonts.entrySet()) {
+                bundledFontFiles.put(fe.getKey(),
+                    workDir.relativize(fe.getValue()).toString().replace('\\', '/'));
+            }
+            if (extractedFonts.isEmpty()) {
+                warn("[RenderService] No bundled caption fonts extracted; falling back to system fonts");
+            }
+
             // ASS + SRT
             AssSubtitleBuilder.Options opt = new AssSubtitleBuilder.Options();
             opt.template = cfg.template;
@@ -423,7 +437,23 @@ public class RenderService {
             opt.cta = cfg.ctaOn;
             opt.ctaText = cfg.cta;
             opt.ctaColor = cfg.hi;
+            opt.emojiAsOverlay = true;
             AssSubtitleBuilder.Result ass = AssSubtitleBuilder.build(W, H, 0, totalOut, mappedWords, opt);
+            List<RenderCommandBuilder.EmojiOverlay> emojiOverlays = new ArrayList<>();
+            if (!ass.emojiCues().isEmpty()) {
+                List<EmojiRenderService.RenderedEmoji> rendered =
+                    emojiRenderService.render(ass.emojiCues(), workDir);
+                if (rendered.size() == ass.emojiCues().size()) {
+                    for (EmojiRenderService.RenderedEmoji r : rendered) {
+                        emojiOverlays.add(new RenderCommandBuilder.EmojiOverlay(
+                            r.png(), r.start(), r.end(), r.centerX(), r.centerY(), r.width(), r.height()));
+                    }
+                } else {
+                    // Pillow/color emoji unavailable: rebuild ASS with glyph emoji fallback.
+                    opt.emojiAsOverlay = false;
+                    ass = AssSubtitleBuilder.build(W, H, 0, totalOut, mappedWords, opt);
+                }
+            }
             Files.writeString(workDir.resolve("captions.ass"), ass.ass(), StandardCharsets.UTF_8);
             Files.writeString(workDir.resolve("captions.srt"), ass.srt(), StandardCharsets.UTF_8);
 
@@ -476,6 +506,9 @@ public class RenderService {
             in.cropTopFraction = cropTop;
             in.cropKeyframes = cropKeyframes;
             in.assFileName = "captions.ass";
+            in.assFontsDir = extractedFonts.isEmpty() ? "" : "fonts";
+            in.fontFiles = bundledFontFiles;
+            in.emojiOverlays = emojiOverlays;
             in.filterFileName = "filter.txt";
             in.hookText = hookText;
             in.ctaText = cfg.cta;

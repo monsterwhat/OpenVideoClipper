@@ -123,6 +123,8 @@ UPLOADED → TRANSCRIBING → TRANSCRIPTION_REVIEW → ANALYZING → SUGGESTIONS
 | `analyze_audio.py` | Optional AudioSet audio-event detection via transformers AST (`MIT/ast-finetuned-audioset-10-10-0.4593`) |
 | `diarize_speakers.py` | Optional speaker diarization via pyannote.audio |
 | `track_faces.py` | Optional OpenCV face/webcam tracking for auto-reframe and split-screen boxes (per-sample faces, corner webcam heuristic; falls back to center/default) |
+| `render_emoji.py` | Optional Pillow color emoji PNG overlays for native renders (OS color emoji font; ASS glyph fallback when unavailable) |
+| `check-clipmint-upstream.ps1` | GitHub REST check of the Clipmint upstream baseline/issues/PRs |
 
 ### Data Model (SQLite)
 
@@ -243,10 +245,13 @@ OVC has two studio experiences that share the same server-side edit-config JSON:
   patterns (subtle/punchy/off), logo/CTA, brand kits, timeline pieces (split/speed/volume), AI coach, re-analysis
   controls, keyboard shortcuts (Space play/pause, S split at playhead, Ctrl+Z/Ctrl+Shift+Z undo/redo), caption
   find-and-replace-all, transcript search matches with clip creation, and a server-side **FFmpeg render** (H.264/AAC
-  MP4 or VP9/Opus WebM + SRT sidecar + cover PNG) with progress polling. Native ASS captions follow Clipmint's Canvas
-  layout rules (template font scales, 84% safe-width wrapping, per-word pop scale, active/keyword colors, Highlighter
-  active-word boxes, Neon glow, Marker underline, Karaoke wipe, reveal/slide/fade entries, emoji pop-in, hook card,
-  CTA pill and progress track/fill).
+  MP4 or VP9/Opus WebM + SRT sidecar + cover PNG) with progress polling. Native ASS captions use the same bundled
+  OFL fonts as the wrapped editor (`Montserrat`, `Poppins`, `Figtree`, `Bebas Neue`, `Luckiest Guy`, `Archivo Black`,
+  `Permanent Marker`) extracted into a per-render `fonts/` dir for libass/drawtext, and follow Clipmint's Canvas layout
+  rules (template font scales, 84% safe-width wrapping, easeOutBack multi-keyframe pop/active scale, active/keyword
+  colors, Highlighter active-word boxes, Neon glow, Marker underline, Karaoke wipe, reveal/slide/fade entries, color
+  emoji PNG overlays with ASS fallback, hook card, CTA pill and progress track/fill). The native preview loads the same
+  bundled @font-face fonts and shares template constants from the server boot JSON.
 - **AI features (local LLM only via Ollama/Bionic)** — virality rubric (virality 0-99 with hook/flow/value/trend,
   evidence, weaknesses, hook title, caption, hashtags, keywords, emojis), offline local scorer fallback, keyword/emoji
   auto-style, AI coach (tips, 3 hook variants, trim suggestion, copy for TikTok/Reels/Shorts/LinkedIn/X), caption
@@ -254,14 +259,20 @@ OVC has two studio experiences that share the same server-side edit-config JSON:
 - **Inputs** — upload/local file, yt-dlp link import (YouTube/Twitch etc.; yt-dlp is downloaded on first use into the
   storage `tools/` directory, updated at most daily, old downloads cleaned after 3 days), and SRT/VTT subtitle import
   (upload alongside a video or post to `/api/jobs/{id}/subtitles`) which skips transcription.
-- **Fonts** — caption styles use bundled OFL woff2 fonts in `/studio/fonts/` for browser preview; native ASS rendering
-  maps templates to widely available system fonts (Arial Black, Impact, Segoe UI, Comic Sans MS) so no font install is
-  required. Install the OFL fonts locally if you want exact glyph parity.
+- **Fonts** - caption styles use bundled OFL Fontsource fonts in `/studio/fonts/` (woff2, wrapped preview/native
+  preview) and derived TTF copies in `src/main/resources/fonts/` extracted into each native render's `fonts/` dir for
+  FFmpeg libass `fontsdir` and `drawtext fontfile=`. No system font install is required; both editors and the native
+  renderer use the same families (`Montserrat` 800/900, `Poppins` 700/800, `Figtree` 700, `Bebas Neue`, `Luckiest Guy`,
+  `Archivo Black`, `Permanent Marker`). See `THIRD_PARTY_NOTICES.md` for attribution/license.
 - **Prerequisites for native render** — FFmpeg with libass/libx264 (and libvpx/libopus for WebM) on PATH. Face/webcam
   tracking is optional: install `python -m pip install "opencv-python-headless>=4.8,<5"` (OpenCV 5.x removed
-  `cv2.CascadeClassifier` used by the Haar detector). When unavailable it logs a warning and uses center crop or the
+  `cv2.CascadeClassifier` used by the Haar detector) and toggle **Face Tracking** in Setup/Settings (enabled by default;
+  config key `ovc.face-tracking.enabled`). When unavailable/disabled it logs a warning and uses center crop or the
   default split layout. Tracking data is cached per job and exposed at `GET /api/jobs/{id}/tracking`; native
   auto-reframe uses continuous keyframed crop expressions and split layout auto-detects a corner webcam or two-speaker boxes.
+- **Color emoji overlays (optional)** — `python -m pip install "pillow>=10"` enables Pillow rendering of color emoji
+  PNGs (using the OS color emoji font, e.g. Segoe UI Emoji/Noto Color Emoji) composited by FFmpeg with per-emoji timing.
+  Without Pillow or a color emoji font, native renders gracefully fall back to ASS emoji glyphs (monochrome in libass).
 
 ### Development
 
@@ -289,7 +300,7 @@ mvn test                       # JUnit unit tests (ASS builder, render command b
 build-uberjar.bat
 
 # Run
-java -jar target/ovc-1.5.0-runner.jar
+java -jar target/ovc-1.6.0-runner.jar
 ```
 
 ### First Run

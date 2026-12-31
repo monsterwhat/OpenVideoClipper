@@ -414,6 +414,26 @@
                 </div>
             </div>
 
+            <!-- Face Tracking Settings -->
+            <div class="box">
+                <h2 class="title is-4">
+                    <span class="icon-text">
+                        <span>&#x1f464;</span>
+                        <span>Face Tracking (OpenCV 4.x)</span>
+                    </span>
+                </h2>
+                <p class="has-text-grey mb-4">Optional face/webcam tracking for native auto-reframe crop keyframes and split-screen boxes</p>
+                <div class="field">
+                    <label class="label">
+                        <span class="checkbox">
+                            <input type="checkbox" name="faceTrackingEnabled" value="true" {#if config.faceTrackingEnabled}checked{/if}>
+                            Enable face/webcam tracking in native renders
+                        </span>
+                    </label>
+                    <p class="help">Install optional dependency: <code>python -m pip install "opencv-python-headless&gt;=4.8,&lt;5"</code>. OpenCV 5.x removed <code>cv2.CascadeClassifier</code>. When unavailable or disabled, native renders use center crop and the default split layout.</p>
+                </div>
+            </div>
+
             <!-- Vision Analysis Settings -->
             <div class="box">
                 <h2 class="title is-4">

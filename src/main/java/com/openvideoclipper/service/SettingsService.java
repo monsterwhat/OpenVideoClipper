@@ -59,7 +59,8 @@ public class SettingsService {
             String audioEventsModel,
             double audioEventsThreshold,
             double audioEventsMinDuration,
-            double audioEventsMergeGap
+            double audioEventsMergeGap,
+            boolean faceTrackingEnabled
     ) {
         if (llmProvider != null && !llmProvider.isBlank()) {
             config.setLlmProvider(llmProvider.trim());
@@ -139,6 +140,7 @@ public class SettingsService {
         config.setAudioEventsThreshold(audioEventsThreshold);
         config.setAudioEventsMinDuration(audioEventsMinDuration);
         config.setAudioEventsMergeGap(audioEventsMergeGap);
+        config.setFaceTrackingEnabled(faceTrackingEnabled);
         config.save();
     }
 

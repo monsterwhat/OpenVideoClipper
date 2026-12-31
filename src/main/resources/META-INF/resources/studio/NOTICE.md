@@ -11,7 +11,7 @@ Source: https://github.com/bennettc1213/clipmint-app
 - `index.html`, `app.js`, `ui.js`, `packs.js`, `framereader.js` (editor only)
 - `vendor/mp4-muxer.js`, `vendor/mp4box.min.js` (browser MP4 export)
 - `face/face_detection*` and `packs/face_*` + `packs/manifest.json` (MediaPipe face tracking in editor)
-- `fonts/*.woff2` (SIL OFL 1.1 caption fonts, from Fontsource)
+- `fonts/*.woff2` (SIL OFL 1.1 caption fonts, from Fontsource; Figtree 700 added for the Clean template)
 - `icons/*` (favicon/PWA icons)
 
 ## What is intentionally NOT included
@@ -26,6 +26,7 @@ Source: https://github.com/bennettc1213/clipmint-app
    - Removed external Google Fonts `<link>` tags, `manifest.webmanifest` link, `longaudio.js`,
      `pwa.js`, and Clipmint's host `claude` integration module script.
    - Added `<script src="ovc-bridge.js"></script>` after `ui.js`.
+   - Added the Fontsource Figtree 700 `@font-face` (matching the Clean template).
    - `.mainnav button` now has `flex: 0 0 auto` so narrow/mobile widths scroll the
      nav instead of compressing buttons and overlapping their labels.
 2. `app.js`:
@@ -39,7 +40,8 @@ Source: https://github.com/bennettc1213/clipmint-app
    (video URL, words/segments, suggestions + `aiMeta` + saved `editConfig`), hides Clipmint's
    upload/cloud-AI shell, restores saved edit configs, opens `?clip=<suggestionId>` in the editor
    when requested, autosaves edits back via `PUT /api/jobs/{id}/suggestions/{sid}/edit`,
-   and mirrors OVC's `data-theme` light/dark setting into the iframe.
+   mirrors OVC's `data-theme` light/dark setting into the iframe, and maps the shared
+   normalized edit-config caption/hook/CTA/cam fields produced by the native Studio.
 4. `packs/manifest.json`: filtered to face-tracking entries only (Whisper packs removed).
 5. `packs.js`: unchanged (used for face pack reconstruction).
 

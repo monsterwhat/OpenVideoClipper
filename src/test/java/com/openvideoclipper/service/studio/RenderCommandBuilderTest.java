@@ -159,6 +159,42 @@ class RenderCommandBuilderTest {
     }
 
     @Test
+    void bundledFontsDirAndDrawtextFontFiles() {
+        RenderCommandBuilder.Input in = baseInput();
+        in.assFontsDir = "fonts";
+        in.fontFiles.put(NativeFonts.POPPINS_BOLD, "fonts/poppins-bold.ttf");
+        in.fontFiles.put(NativeFonts.ARCHIVO_BLACK, "fonts/archivo-black.ttf");
+        Overlay text = new Overlay();
+        text.type = "text"; text.text = "Hello"; text.start = 0; text.end = 2;
+        Overlay title = new Overlay();
+        title.type = "title"; title.text = "BIG"; title.start = 0; title.end = 2;
+        in.cfg.overlays = List.of(text, title);
+        RenderCommandBuilder.Plan plan = RenderCommandBuilder.build(in);
+        String f = plan.filterScript();
+        assertTrue(f.contains("ass=captions.ass:fontsdir='fonts'"), f);
+        assertTrue(f.contains("drawtext=fontfile='fonts/poppins-bold.ttf'"), f);
+        assertTrue(f.contains("drawtext=fontfile='fonts/archivo-black.ttf'"), f);
+    }
+
+    @Test
+    void emojiPngOverlayInputsAndTiming() throws Exception {
+        RenderCommandBuilder.Input in = baseInput();
+        Path png = java.nio.file.Files.createTempFile("ovc-emoji", ".png");
+        try {
+            in.emojiOverlays = List.of(new RenderCommandBuilder.EmojiOverlay(
+                png, 1.2, 2.5, 540, 1100, 200, 180));
+            RenderCommandBuilder.Plan plan = RenderCommandBuilder.build(in);
+            String f = plan.filterScript();
+            assertTrue(plan.args().contains("-loop"), plan.args().toString());
+            assertTrue(f.contains("format=rgba[emo0S]"), f);
+            assertTrue(f.contains("overlay=x=440:y=1010:enable='between(t,1.2,2.5)'"), f);
+            assertTrue(f.contains("eof_action=pass[vemo0]"), f);
+        } finally {
+            java.nio.file.Files.deleteIfExists(png);
+        }
+    }
+
+    @Test
     void progressBarDrawsTrackAndFill() {
         RenderCommandBuilder.Input in = baseInput();
         RenderCommandBuilder.Plan plan = RenderCommandBuilder.build(in);

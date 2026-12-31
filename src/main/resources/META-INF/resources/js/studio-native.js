@@ -7,20 +7,20 @@
   var jobId = root.dataset.jobId;
   var initialClipId = (root.dataset.clipId || '').trim();
 
-  var TEMPLATES = {
-    hustle:    { name: 'Hustle', per: 3, upper: true, hi: '#ffd600', hi2: '#2bff88' },
-    bounce:    { name: 'Bounce', per: 2, upper: true, hi: '#ffe600', hi2: '#39ff6a' },
-    highlight: { name: 'Highlight', per: 3, upper: true, hi: '#a6ff00', hi2: '#ff6a3d' },
-    neon:      { name: 'Neon', per: 3, upper: false, hi: '#00e5ff', hi2: '#ff3df0' },
-    deepdive:  { name: 'Deep Dive', per: 6, upper: false, hi: '#6ef3ff', hi2: '#ffd23f' },
-    karaoke:   { name: 'Karaoke', per: 5, upper: false, hi: '#19e08a', hi2: '#ffd23f' },
-    cinema:    { name: 'Cinema', per: 3, upper: true, hi: '#ffcc33', hi2: '#ff5a36' },
-    marker:    { name: 'Marker', per: 3, upper: false, hi: '#ffe14d', hi2: '#ff4d6d' },
-    clean:     { name: 'Clean', per: 7, upper: false, hi: '#ffe14d', hi2: '#7dffb2' }
-  };
+  // Template specs come from the server boot JSON (AssSubtitleBuilder.templateSpecs)
+  // so preview and native renderer share one source of truth.
+  function templateMap() { return S.templateMap || {}; }
+  function templateDef(key) {
+    var m = templateMap();
+    return m[key] || m.hustle || {
+      key: 'hustle', name: 'Hustle', per: 3, upper: true, previewFamily: 'Montserrat',
+      previewWeight: 900, scale: 1, lineHeight: 1.2, entry: 'pop', hi: '#ffd600', hi2: '#2bff88'
+    };
+  }
 
   var S = { boot: null, clip: null, cfg: null, tab: 'captions', video: null, panel: null, saveTimer: null, renderTimer: null, renderId: null, coach: null, jobPoll: null, saving: false, dirty: false,
-    undoStack: [], redoStack: [], lastHistoryKey: '', lastHistoryAt: 0, searchMatches: [] };
+    undoStack: [], redoStack: [], lastHistoryKey: '', lastHistoryAt: 0, searchMatches: [],
+    templateMap: {}, previewGroupKey: '', previewWordEls: [], previewEmojiEl: null };
 
   function $(id) { return document.getElementById(id); }
   function esc(s) {
@@ -35,6 +35,11 @@
     return m + ':' + String(x).padStart(2, '0');
   }
   function clamp(v, a, b) { return Math.min(b, Math.max(a, v)); }
+  function previewBack(x) {
+    x = clamp(x, 0, 1);
+    var c1 = 1.70158, c3 = c1 + 1;
+    return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
+  }
 
   function api(path, opts) {
     return fetch(path, opts).then(function (r) {
@@ -59,7 +64,7 @@
 
   function defaultCfg(clip, boot) {
     var meta = clip.aiMeta || {};
-    var tpl = TEMPLATES.hustle;
+    var tpl = templateDef('hustle');
     var start = Number(clip.start) || 0;
     var end = Number(clip.end) || Math.max(start + 5, Number((boot.job || {}).duration) || start + 10);
     return {
@@ -88,6 +93,9 @@
     cp(ec.zoomStyle, 'zoomStyle'); if (ec.zoom != null) cfg.zoom = Number(ec.zoom);
     if (ec.start != null && ec.start >= 0) cfg.start = Number(ec.start);
     if (ec.end != null && ec.end > 0) cfg.end = Number(ec.end);
+    if (ec.upper != null) cfg.upper = !!ec.upper;
+    if (Array.isArray(ec.keywordList)) cfg.keywordList = ec.keywordList.slice();
+    if (Array.isArray(ec.emojisList)) cfg.emojisList = ec.emojisList.slice();
     if (ec.export && typeof ec.export === 'object') {
       if (ec.export.resolution) cfg.resolution = ec.export.resolution;
       if (ec.export.format) cfg.format = ec.export.format;
@@ -293,6 +301,9 @@
   function loadBoot() {
     return api('/api/jobs/' + jobId + '/studio').then(function (boot) {
       S.boot = boot;
+      S.templateMap = {};
+      (boot.captionTemplates || []).forEach(function (t) { if (t && t.key) S.templateMap[t.key] = t; });
+      S.previewGroupKey = ''; S.previewWordEls = []; S.previewEmojiEl = null;
       renderShell();
       var list = boot.suggestions || [];
       var wanted = initialClipId;
@@ -412,6 +423,7 @@
       if (p) p.parentNode.insertBefore(warn, p);
     }
     S.undoStack = []; S.redoStack = []; S.lastHistoryKey = ''; S.lastHistoryAt = 0; S.searchMatches = [];
+    S.previewGroupKey = ''; S.previewWordEls = []; S.previewEmojiEl = null; S.previewWordData = [];
     renderPanel();
     onVideoTime();
     updateHistoryButtons();
@@ -475,16 +487,196 @@
   }
 
   function isKeyword(norm, list) {
-    for (var i = 0; i < list.length; i++) {
-      var nk = normalizedWord(list[i]);
-      if (nk && (nk === norm || (nk.length >= 4 && norm.indexOf(nk) === 0))) return true;
+    if (!norm) return false;
+    if (/^\d+$/.test(norm)) return true;
+    for (var i = 0; i < (list || []).length; i++) {
+      if (normalizedWord(list[i]) === norm) return true;
     }
     return false;
+  }
+
+  function previewEmojiMap(words, c) {
+    var map = {};
+    if (!c.emojis) return map;
+    var lookup = {};
+    (c.emojisList || []).forEach(function (e) {
+      var n = normalizedWord(e && e.word);
+      if (n && e.emoji) lookup[n] = e.emoji;
+    });
+    var maxEmo = Math.max(1, Math.round((Number(c.end) - Number(c.start)) / 7));
+    var used = {}, lastEmo = -9, count = 0;
+    words.forEach(function (w) {
+      var n = normalizedWord(w.w);
+      var emoji = lookup[n];
+      if (!emoji) return;
+      if (count >= maxEmo || w.s - lastEmo <= 4 || used[emoji]) return;
+      map[w.i] = emoji;
+      used[emoji] = true;
+      lastEmo = w.s;
+      count++;
+    });
+    return map;
+  }
+
+  function previewCaptionGroups(words, tpl) {
+    var per = tpl.per || 3;
+    var groups = [], cur = [];
+    for (var i = 0; i < words.length; i++) {
+      cur.push(words[i]);
+      var w = words[i];
+      var next = words[i + 1];
+      var punct = /[.!?,]$/.test(String(w.w || ''));
+      if (cur.length >= per
+          || (punct && cur.length >= Math.min(2, per))
+          || (next && next.s - w.e > 0.6)) {
+        groups.push(cur);
+        cur = [];
+      }
+    }
+    if (cur.length) groups.push(cur);
+    return groups;
+  }
+
+  function renderCaptionPreview(capEl, c, vt, outT) {
+    var wrap = $('ns-preview-wrap');
+    var pw = wrap ? (wrap.clientWidth || 480) : 480;
+    var tpl = templateDef(c.template);
+    var words = clipWords();
+    var groups = previewCaptionGroups(words, tpl);
+    var activeIdx = -1, activeGroup = null;
+    for (var gi = 0; gi < groups.length; gi++) {
+      var grp = groups[gi];
+      var gs = grp[0].s, ge = grp[grp.length - 1].e;
+      var nextStart = gi + 1 < groups.length ? groups[gi + 1][0].s : ge + 0.5;
+      var showEnd = Math.min(nextStart, ge + 0.7);
+      if (vt >= gs - 0.05 && vt < showEnd) { activeIdx = gi; activeGroup = grp; break; }
+    }
+    if (!activeGroup) {
+      capEl.innerHTML = '';
+      capEl.style.display = 'none';
+      S.previewGroupKey = '';
+      return;
+    }
+    capEl.style.display = 'block';
+    var sizePct = clamp(Number(c.size) || 100, 40, 220);
+    var sizePx = Math.max(10, pw * 0.088 * (sizePct / 100) * (Number(tpl.scale) || 1));
+    capEl.style.fontSize = sizePx + 'px';
+    capEl.style.fontFamily = '"' + (tpl.previewFamily || 'Montserrat') + '", sans-serif';
+    capEl.style.fontWeight = String(tpl.previewWeight || 900);
+    capEl.style.lineHeight = String(tpl.lineHeight || 1.2);
+    capEl.style.letterSpacing = tpl.spacing ? (tpl.spacing * sizePx).toFixed(2) + 'px' : '0';
+    var pos = clamp(Number(c.pos) || 70, 10, 95);
+    var cy = c.layout === 'split' ? 50 : pos;
+    capEl.style.top = cy + '%';
+    capEl.style.bottom = 'auto';
+    var deg = tpl.tilt ? ((activeIdx % 3) - 1) * 0.035 * 180 / Math.PI : 0;
+    var pill = !!tpl.pill;
+    capEl.style.background = pill ? 'rgba(0,0,0,.62)' : 'transparent';
+    capEl.style.padding = pill ? '.3em .95em' : '0';
+    capEl.style.borderRadius = pill ? '.35em' : '0';
+    capEl.style.left = pill ? '50%' : '8%';
+    capEl.style.right = pill ? 'auto' : '8%';
+    capEl.style.transform = (pill ? 'translate(-50%,-50%)' : 'translateY(-50%)')
+      + (Math.abs(deg) > 0.01 ? ' rotate(' + deg.toFixed(2) + 'deg)' : '');
+
+    var emojiMap = previewEmojiMap(words, c);
+    var groupSig = [activeIdx, c.template, c.upper, c.keywords, c.emojis, c.fg, c.hi, c.hi2,
+      JSON.stringify(c.keywordList || []), JSON.stringify(c.emojisList || []), JSON.stringify(c.wordEdits || {}),
+      activeGroup.map(function (w) { return w.i + ':' + w.s + ':' + w.e; }).join(',')].join('|');
+    var isNew = groupSig !== S.previewGroupKey;
+    if (isNew) {
+      var kwIdx = 0;
+      var html = '';
+      S.previewWordData = [];
+      var groupEmojiWord = null;
+      activeGroup.forEach(function (w) {
+        if (!groupEmojiWord && emojiMap[w.i]) groupEmojiWord = w;
+      });
+      if (groupEmojiWord) html += '<span class="ns-pre-emoji" data-s="' + groupEmojiWord.s + '"></span>';
+      activeGroup.forEach(function (w) {
+        var idx = String(w.i);
+        var text = Object.prototype.hasOwnProperty.call(c.wordEdits || {}, idx) ? c.wordEdits[idx] : w.w;
+        text = String(text == null ? '' : text);
+        if (c.upper) text = text.toUpperCase();
+        else if (tpl.lower) text = text.toLowerCase();
+        var norm = normalizedWord(w.w);
+        var kw = !!c.keywords && isKeyword(norm, c.keywordList || []);
+        var kwColor = kw ? ((tpl.altKw && (kwIdx++ % 2 === 1)) ? c.hi : c.hi2) : '';
+        S.previewWordData.push({ w: w, text: text, kw: kw, kwColor: kwColor });
+        html += '<span class="ns-pre-word">' + esc(text) + '</span>';
+      });
+      capEl.innerHTML = html;
+      S.previewWordEls = Array.prototype.slice.call(capEl.querySelectorAll('.ns-pre-word'));
+      S.previewEmojiEl = capEl.querySelector('.ns-pre-emoji');
+      capEl.classList.remove('ns-anim-pop', 'ns-anim-fade', 'ns-anim-slide');
+      if (tpl.entry === 'pop') capEl.classList.add('ns-anim-pop');
+      else if (tpl.entry === 'fade') capEl.classList.add('ns-anim-fade');
+      else if (tpl.entry === 'slide') capEl.classList.add('ns-anim-slide');
+      S.previewGroupKey = groupSig;
+    }
+
+    if (S.previewEmojiEl) {
+      var activeEmoji = null;
+      activeGroup.forEach(function (w) {
+        if (!activeEmoji && emojiMap[w.i] && vt >= w.s - 0.05) activeEmoji = w;
+      });
+      S.previewEmojiEl.textContent = activeEmoji ? emojiMap[activeEmoji.i] : '';
+      S.previewEmojiEl.classList.toggle('on', !!activeEmoji);
+    }
+
+    var strokePx = (Number(tpl.stroke) || 0) * sizePx;
+    (S.previewWordData || []).forEach(function (meta, j) {
+      var el = S.previewWordEls[j];
+      if (!el) return;
+      var w = meta.w;
+      var spoken = vt >= w.s - 0.02;
+      var active = spoken && vt < w.e + 0.04;
+      var color = c.fg || '#ffffff';
+      if (meta.kw) color = meta.kwColor;
+      else if (active && tpl.activeColor) color = c.hi;
+      var scale = 1;
+      if (meta.kw && tpl.kwScale) scale *= (1 + tpl.kwScale);
+      if (active && tpl.activeScale) scale *= (1 + tpl.activeScale);
+      var bg = 'transparent', pad = '0', radius = '0', stroke = strokePx > 0.1 ? strokePx.toFixed(1) + 'px #000' : '0';
+      var transform = 'scale(' + scale.toFixed(3) + ')';
+      if (tpl.box && active) {
+        bg = meta.kw ? c.hi2 : c.hi;
+        color = tpl.boxTextBlack === false ? c.fg : '#000000';
+        pad = '0 .2em';
+        radius = '.18em';
+        stroke = '0';
+        transform = 'rotate(-1.7deg) scale(' + scale.toFixed(3) + ')';
+      }
+      el.style.color = color;
+      el.style.background = bg;
+      el.style.padding = pad;
+      el.style.borderRadius = radius;
+      el.style.webkitTextStroke = stroke;
+      el.style.transform = transform;
+      el.style.opacity = (tpl.reveal && !spoken) ? '0' : ((tpl.dim && !spoken) ? '0.45' : '1');
+      el.style.display = (tpl.reveal && !spoken) ? 'none' : 'inline-block';
+      var shadow = '';
+      if (tpl.glow && (active || meta.kw)) {
+        shadow = '0 0 ' + (sizePx * 0.6).toFixed(1) + 'px ' + color + ', 0 0 ' + (sizePx * 0.27).toFixed(1) + 'px ' + color;
+      } else if (tpl.shadow) {
+        shadow = '0 ' + (sizePx * tpl.shadow).toFixed(1) + 'px ' + (sizePx * 0.25).toFixed(1) + 'px rgba(0,0,0,.55)';
+      }
+      el.style.textShadow = shadow;
+      if (tpl.underline && meta.kw && spoken) {
+        el.style.textDecoration = 'underline';
+        el.style.textDecorationColor = c.hi2;
+        el.style.textDecorationThickness = Math.max(2, sizePx * 0.11).toFixed(1) + 'px';
+        el.style.textUnderlineOffset = (sizePx * 0.1).toFixed(1) + 'px';
+      } else {
+        el.style.textDecoration = 'none';
+      }
+    });
   }
 
   function onVideoTime() {
     if (!S.cfg || !S.video) return;
     var c = S.cfg;
+    S.video.style.objectFit = c.layout === 'fit' ? 'contain' : 'cover';
     var vt = S.video.currentTime;
     var outT = srcToOutTime(vt);
     var total = Math.max(0.1, totalOutDur());
@@ -492,31 +684,60 @@
     if (label) label.textContent = fmtTime(Math.max(0, outT)) + ' (src ' + fmtTime(vt) + ')';
 
     // progress bar
+    var wrapEl = $('ns-preview-wrap');
+    var pw = wrapEl ? (wrapEl.clientWidth || 480) : 480;
+    var progEl = document.querySelector('.ns-progress-overlay');
+    if (progEl && wrapEl) {
+      progEl.style.height = Math.max(3, wrapEl.clientHeight * 0.007).toFixed(1) + 'px';
+      progEl.style.display = c.progressBar ? 'block' : 'none';
+    }
     var pfill = $('ns-progress-fill');
     if (pfill) {
       pfill.style.display = c.progressBar ? 'block' : 'none';
       pfill.style.width = (clamp(outT / total, 0, 1) * 100) + '%';
       pfill.style.background = c.hi || '#ffd600';
     }
-    // hook overlay
+    // hook overlay (Canvas drawHook: white rounded card, accent bar, Archivo Black)
     var hookEl = $('ns-hook-overlay');
     if (hookEl) {
       var showHook = c.hook && c.hookText && outT <= 3.2;
       hookEl.style.display = showHook ? 'block' : 'none';
       if (showHook) {
+        var hs = Math.max(10, pw * 0.062);
         hookEl.textContent = String(c.hookText).toUpperCase();
         hookEl.style.background = '#ffffff';
         hookEl.style.color = '#0b0b0b';
-        hookEl.style.borderBottom = '6px solid ' + (c.hi || '#ffd600');
-        hookEl.style.borderRadius = '10px';
+        hookEl.style.fontFamily = '"Archivo Black", sans-serif';
+        hookEl.style.fontWeight = '400';
+        hookEl.style.fontSize = hs.toFixed(1) + 'px';
+        hookEl.style.lineHeight = '1.18';
+        hookEl.style.padding = (hs * 0.45).toFixed(1) + 'px ' + (hs * 0.7).toFixed(1) + 'px';
+        hookEl.style.borderBottom = Math.max(2, hs * 0.22).toFixed(1) + 'px solid ' + (c.hi || '#ffd600');
+        hookEl.style.borderRadius = Math.max(4, hs * 0.4).toFixed(1) + 'px';
+        hookEl.style.width = 'max-content';
+        hookEl.style.maxWidth = (pw * 0.78 + hs * 1.4).toFixed(1) + 'px';
+        hookEl.style.textWrap = 'wrap';
+        hookEl.style.opacity = outT > 2.8 ? String(clamp((3.2 - outT) / 0.4, 0, 1)) : '1';
       }
     }
-    // cta overlay
+    // cta overlay (Canvas drawBrand: Poppins ExtraBold pill, slides in with easeOutBack)
     var ctaEl = $('ns-cta-overlay');
     if (ctaEl) {
       var showCta = c.ctaOn && c.cta && outT >= Math.max(0, total - 2.4);
       ctaEl.style.display = showCta ? 'inline-block' : 'none';
-      if (showCta) { ctaEl.textContent = c.cta; ctaEl.style.background = c.hi; ctaEl.style.color = '#0b0b0b'; }
+      if (showCta) {
+        var left = total - outT;
+        var k = previewBack((2.4 - left) / 0.4);
+        ctaEl.textContent = c.cta;
+        ctaEl.style.background = c.hi || '#ffd600';
+        ctaEl.style.color = '#0b0b0b';
+        ctaEl.style.fontFamily = '"Poppins", sans-serif';
+        ctaEl.style.fontWeight = '800';
+        ctaEl.style.fontSize = Math.max(9, pw * 0.05).toFixed(1) + 'px';
+        var ch = pw * 16 / 9;
+        ctaEl.style.opacity = String(clamp((2.4 - left) / 0.25, 0, 1));
+        ctaEl.style.transform = 'translateX(-50%) translateY(' + ((1 - k) * ch * 0.08).toFixed(1) + 'px)';
+      }
     }
     // logo overlay
     var logoEl = $('ns-logo-overlay');
@@ -538,71 +759,9 @@
         }
       } else logoEl.style.display = 'none';
     }
-    // caption overlay
+    // caption overlay (uses server-shared template specs + bundled fonts)
     var capEl = $('ns-caption-overlay');
-    if (capEl) {
-      capEl.style.bottom = (100 - clamp(Number(c.pos) || 70, 10, 95)) + '%';
-      var words = clipWords();
-      var tpl = TEMPLATES[c.template] || TEMPLATES.hustle;
-      var per = tpl.per || 3;
-      // group words (sequential per, break on 0.7s gaps)
-      var groups = [];
-      var cur = [];
-      for (var i = 0; i < words.length; i++) {
-        if (cur.length && (words[i].s - cur[cur.length - 1].e > 0.7 || cur.length >= per)) {
-          groups.push(cur); cur = [];
-        }
-        cur.push(words[i]);
-      }
-      if (cur.length) groups.push(cur);
-      var active = null;
-      for (var g = 0; g < groups.length; g++) {
-        var gs = groups[g][0].s, ge = groups[g][groups[g].length - 1].e + 0.22;
-        if (vt >= gs - 0.1 && vt <= ge + 0.1) { active = groups[g]; break; }
-      }
-      if (!active) capEl.innerHTML = '';
-      else {
-        var size = clamp(Number(c.size) || 100, 40, 220);
-        capEl.style.fontSize = (size * 0.42) + 'vw';
-        capEl.style.fontSize = 'clamp(16px,' + (size * 0.06) + 'cqw,' + (size * 0.5) + 'px)';
-        var html = active.map(function (w) {
-          var idx = String(w.i);
-          var text = Object.prototype.hasOwnProperty.call(c.wordEdits || {}, idx) ? c.wordEdits[idx] : w.w;
-          if (c.upper) text = String(text).toUpperCase();
-          var norm = normalizedWord(w.w);
-          var kw = c.keywords && isKeyword(norm, c.keywordList || []);
-          var speak = vt >= w.s - 0.04 && vt <= w.e + 0.08;
-          var color = c.fg || '#ffffff';
-          if (speak) color = c.hi;
-          if (kw) color = c.hi2;
-          var emoji = '';
-          if (c.emojis) {
-            var em = (c.emojisList || []).find(function (e) { return normalizedWord(e.word) === norm; });
-            if (em) emoji = ' ' + em.emoji;
-          }
-          var scale = speak ? 1.12 : 1;
-          var extra = 'margin:0 .14em;display:inline-block;transition:transform .12s;text-shadow:0 2px 6px #000,0 0 2px #000;transform:scale(' + scale + ');';
-          if (c.template === 'highlight' && speak) {
-            color = '#000000';
-            extra += 'background:' + esc(kw ? c.hi2 : c.hi) + ';color:#000;padding:0 .18em;border-radius:.18em;transform:rotate(-1.7deg) scale(' + scale + ');';
-          }
-          if (c.template === 'neon' && (speak || kw)) {
-            extra += 'text-shadow:0 0 14px ' + esc(color) + ',0 0 5px ' + esc(color) + ';';
-          }
-          if (c.template === 'marker' && kw && speak) {
-            extra += 'text-decoration:underline;text-decoration-color:' + esc(c.hi2) + ';text-decoration-thickness:.14em;text-underline-offset:.14em;';
-          }
-          return '<span style="' + extra + 'color:' + esc(color) + ';">' + esc(text) + esc(emoji) + '</span>';
-        }).join('');
-        capEl.innerHTML = html;
-        var bg = c.template === 'clean' ? 'rgba(0,0,0,.62)' : 'transparent';
-        capEl.style.background = bg;
-        capEl.style.color = '';
-        capEl.style.padding = bg === 'transparent' ? '0' : '4px 14px';
-        capEl.style.borderRadius = c.template === 'clean' ? '999px' : '4px';
-        capEl.style.fontWeight = (c.template === 'marker' || c.template === 'neon') ? '600' : '900';
-      }
-    }
+    if (capEl) renderCaptionPreview(capEl, c, vt, outT);
     // overlays: text + shapes + media (images/video with full-screen or PiP)
     var ovLayer = $('ns-overlay-layer');
     if (ovLayer) {
@@ -668,13 +827,16 @@
           return;
         }
         var d = document.createElement('div');
+        var ovPw = wrapEl ? (wrapEl.clientWidth || 480) : 480;
+        var ovPh = ovPw * 16 / 9;
+        var fam = (ov.type === 'title' || ov.type === 'number') ? '"Archivo Black"' : (ov.type === 'marker' ? '"Permanent Marker"' : '"Poppins"');
         d.style.position = 'absolute';
         d.style.left = (ov.xPct == null ? 50 : ov.xPct) + '%';
         d.style.top = (ov.yPct == null ? 20 : ov.yPct) + '%';
         d.style.transform = 'translate(-50%,0)';
-        d.style.fontWeight = '700';
-        d.style.fontSize = (ov.sizePct || 5) + '%';
-        d.style.fontSize = 'clamp(12px,' + (Number(ov.sizePct) || 5) * 0.9 + 'vw,64px)';
+        d.style.fontFamily = fam + ', sans-serif';
+        d.style.fontWeight = (ov.type === 'title' || ov.type === 'number' || ov.type === 'marker') ? '400' : '700';
+        d.style.fontSize = Math.max(8, ovPh * clamp(Number(ov.sizePct) || 5, 3, 20) / 100).toFixed(1) + 'px';
         d.style.color = ov.color || '#fff';
         d.style.textShadow = '0 2px 6px #000';
         if (ov.type === 'pill' || ov.type === 'subscribe' || ov.type === 'follow' || ov.type === 'badge' || ov.type === 'lowerthird') {
@@ -708,8 +870,9 @@
     var c = S.cfg;
     var html = '';
     if (S.tab === 'captions') {
-      var tplBtns = Object.keys(TEMPLATES).map(function (k) {
-        return '<button type="button" class="button is-small ' + (c.template === k ? 'is-info' : 'is-light') + '" data-action="template" data-value="' + k + '">' + esc(TEMPLATES[k].name) + '</button>';
+      var tmap = templateMap();
+      var tplBtns = Object.keys(tmap).map(function (k) {
+        return '<button type="button" class="button is-small ' + (c.template === k ? 'is-info' : 'is-light') + '" data-action="template" data-value="' + k + '">' + esc(tmap[k].name) + '</button>';
       }).join(' ');
       var kws = (c.keywordList || []).join(', ');
       var emojisTxt = (c.emojisList || []).map(function (e) { return e.word + '=' + e.emoji; }).join(', ');
@@ -1026,10 +1189,11 @@
     var c = S.cfg;
     if (action === 'template') {
       var k = btn.dataset.value;
-      var t = TEMPLATES[k];
-      if (!t) return;
+      var t = templateDef(k);
+      if (!t || !t.key) return;
       recordHistory(null);
       c.template = k; c.hi = t.hi; c.hi2 = t.hi2; c.upper = t.upper;
+      S.previewGroupKey = '';
       renderPanel(); scheduleSave(); onVideoTime(); return;
     }
     if (action === 'fix-all-words') {
@@ -1540,6 +1704,10 @@
       }
     }).catch(function () { S.jobPoll = setTimeout(pollJobReady, 4000); });
   }
+
+  window.addEventListener('resize', function () {
+    if (S.cfg && S.video) onVideoTime();
+  });
 
   document.addEventListener('keydown', function (ev) {
     if (!S.cfg) return;

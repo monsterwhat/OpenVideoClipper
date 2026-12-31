@@ -18,6 +18,9 @@ import java.util.Map;
  */
 public class RenderCommandBuilder {
 
+    public record EmojiOverlay(Path png, double start, double end,
+                               int centerX, int centerY, int width, int height) {}
+
     public static class Input {
         public StudioEditConfig cfg = new StudioEditConfig();
         public Path sourceVideo;
@@ -30,6 +33,11 @@ public class RenderCommandBuilder {
         /** Synthesized SFX files by cue type (pop/ding/whoosh/impact). */
         public Map<String, Path> sfxFiles = new HashMap<>();
         public List<SfxScheduler.Cue> sfxCues = new ArrayList<>();
+        /** Relative/absolute directory containing bundled native TTF fonts for libass. */
+        public String assFontsDir = "";
+        /** Family name -> relative fontfile path used by drawtext overlays. */
+        public Map<String, String> fontFiles = new HashMap<>();
+        public List<EmojiOverlay> emojiOverlays = new ArrayList<>();
         public List<Piece> pieces = new ArrayList<>();
         public double totalDuration = 10;
         public boolean hasAudio = true;
@@ -103,6 +111,20 @@ public class RenderCommandBuilder {
             args.add("-i");
             args.add(p.toAbsolutePath().toString());
             sfxInputIdx.add(nextInput++);
+        }
+
+        // Emoji PNG overlay inputs (color emoji rendered by EmojiRenderService)
+        List<Integer> emojiInputIdx = new ArrayList<>();
+        for (EmojiOverlay eo : in.emojiOverlays) {
+            if (eo == null || eo.png() == null || !Files.exists(eo.png())) {
+                emojiInputIdx.add(null);
+                continue;
+            }
+            args.add("-loop");
+            args.add("1");
+            args.add("-i");
+            args.add(eo.png().toAbsolutePath().toString());
+            emojiInputIdx.add(nextInput++);
         }
 
         // Overlay media inputs
@@ -291,15 +313,30 @@ public class RenderCommandBuilder {
         filters.add("[" + vLayout + "]" + String.join(",", lookChain) + "[vlook]");
         vCur = "vlook";
 
-        // ─── 4. ASS captions ───────────────────────────────
+        // ─── 4. ASS captions (bundled OFL fonts via fontsdir) ───
         if (in.assFileName != null && !in.assFileName.isBlank()) {
-            filters.add("[" + vCur + "]ass=" + in.assFileName + "[vcaps]");
+            String assFilter = "[" + vCur + "]ass=" + in.assFileName;
+            if (in.assFontsDir != null && !in.assFontsDir.isBlank()) {
+                assFilter += ":fontsdir=" + quoteFilterPath(in.assFontsDir);
+            }
+            filters.add(assFilter + "[vcaps]");
             vCur = "vcaps";
+        }
+        for (int i = 0; i < in.emojiOverlays.size(); i++) {
+            Integer eIdx = i < emojiInputIdx.size() ? emojiInputIdx.get(i) : null;
+            if (eIdx == null) continue;
+            EmojiOverlay eo = in.emojiOverlays.get(i);
+            int ex = (int) Math.round(eo.centerX() - eo.width() / 2.0);
+            int ey = (int) Math.round(eo.centerY() - eo.height() / 2.0);
+            String emoSrc = "emo" + i + "S";
+            String emoOut = "vemo" + i;
+            filters.add("[" + eIdx + ":v]format=rgba[" + emoSrc + "]");
+            filters.add("[" + vCur + "][" + emoSrc + "]overlay=x=" + ex + ":y=" + ey
+                + ":enable='between(t," + f(eo.start()) + "," + f(eo.end()) + ")':eof_action=pass[" + emoOut + "]");
+            vCur = emoOut;
         }
 
         // ─── 5. Overlays ───────────────────────────────────
-        String fontFile = findDrawtextFont();
-        String fontOpt = fontFile != null ? "fontfile=" + quoteFilterPath(fontFile) : "font=Arial";
         int ovNum = 0;
         for (int oi = 0; oi < cfg.overlays.size(); oi++) {
             Overlay ov = cfg.overlays.get(oi);
@@ -409,6 +446,7 @@ public class RenderCommandBuilder {
             else if (pill) yExpr = "h*" + f(ov.yPct / 100.0);
             else yExpr = "h*" + f(ov.yPct / 100.0) + "-text_h/2";
             String xFinal = xExpr.isEmpty() ? (stringOrDefault(ov.position, "center").equals("left") ? "40" : "(w-text_w)/2") : xExpr;
+            String fontOpt = drawtextFontOpt(ov, in);
             StringBuilder dt = new StringBuilder("drawtext=");
             dt.append(fontOpt).append(":text='").append(escapeDrawtext(text)).append("'");
             dt.append(":fontsize=").append(fontSize);
@@ -547,6 +585,24 @@ public class RenderCommandBuilder {
         // The first part must consume the stream, subsequent parts are chained
         if (n == 1) return "," + parts.get(0);
         return "," + String.join(",", parts);
+    }
+
+    private static String drawtextFontOpt(Overlay ov, Input in) {
+        String family = NativeFonts.POPPINS_BOLD;
+        if (ov != null && ov.type != null) {
+            String type = ov.type.toLowerCase(Locale.ROOT);
+            if ("title".equals(type) || "number".equals(type)) {
+                family = NativeFonts.ARCHIVO_BLACK;
+            } else if ("marker".equals(type)) {
+                family = NativeFonts.PERMANENT_MARKER;
+            }
+        }
+        String bundled = in != null && in.fontFiles != null ? in.fontFiles.get(family) : null;
+        if (bundled != null && !bundled.isBlank()) {
+            return "fontfile=" + quoteFilterPath(bundled);
+        }
+        String fontFile = findDrawtextFont();
+        return fontFile != null ? "fontfile=" + quoteFilterPath(fontFile) : "font=Arial";
     }
 
     private static String findDrawtextFont() {

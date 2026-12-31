@@ -25,10 +25,19 @@ Clipmint's cloud AI provider integration is **not** bundled. OVC uses local LLMs
 ## Fonts (SIL Open Font License 1.1)
 
 The following fonts from Fontsource (https://fontsource.org, upstream Google Fonts, SIL OFL 1.1)
-are bundled for caption styles (browser preview in `/studio/` and server-side ASS rendering):
+are bundled for caption styles (browser preview in `/studio/` and the native Studio preview, plus
+server-side FFmpeg/libass and drawtext rendering):
 
-Montserrat (900), Poppins (700/800), Anton, Bangers, Archivo Black, Bebas Neue, Luckiest Guy,
-Permanent Marker, Figtree (if present).
+Montserrat (800/900), Poppins (700/800), Figtree (700), Anton, Bangers, Archivo Black, Bebas Neue,
+Luckiest Guy, Permanent Marker.
+
+Copies are bundled as woff2 under `src/main/resources/META-INF/resources/studio/fonts/` and as TTF
+extracts under `src/main/resources/fonts/` (same outlines/weights, family names normalized for
+libass font selection); both are covered by the SIL Open Font License 1.1.
+
+Color emoji overlays use the host operating system's color emoji font via Pillow at render time
+(e.g. Segoe UI Emoji on Windows, Noto Color Emoji on Linux, Apple Color Emoji on macOS); no emoji
+font is bundled.
 
 License: https://openfontlicense.org / SIL Open Font License 1.1.
 

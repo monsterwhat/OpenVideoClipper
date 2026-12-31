@@ -14,7 +14,8 @@ Legend: **Done** = implemented; **W** = wrapped Clipmint editor; **N** = native 
 | Offline local fallback scorer | N | Done | `LocalClipScorer`, `VideoService` fallback, `MomentScoringService` `local_pick` |
 | Re-analysis controls (length, count, genre, focus, avoid) | N | Done | `/job/{id}/re-analyze`, `/api/jobs/{id}/reanalyze`, suggestions UI + native Studio |
 | Regenerate / new set; clips cleared on re-analysis | N | Done | `VideoService.reanalyzeVideo`, `/api/jobs/{id}/regenerate` |
-| 9 animated caption templates | W + N | Done (browser canvas in wrapped; native ASS now mirrors per-template sizes/wrapping, pop scale, active/keyword colors, Highlighter boxes, Neon glow, Marker underline, Karaoke wipe, reveal/slide/fade, emoji pop-in; system-font/emoji/easing approximations remain) | `studio/app.js`, `AssSubtitleBuilder` |
+| 9 animated caption templates | W + N | Done (wrapped Canvas; native ASS uses the same bundled OFL fonts via libass `fontsdir`, Canvas sizing/84% wrapping, easeOutBack multi-step `\t` pop/active chains, active/keyword colors, Highlighter boxes, Neon glow, Marker underline, Karaoke wipe, reveal/slide/fade, Pillow color-emoji PNG overlays + ASS fallback, hook card/CTA/progress) | `studio/app.js`, `AssSubtitleBuilder`, `NativeFonts`, `EmojiRenderService` |
+| Native preview / shared style constants | N | Done (native preview loads bundled @font-face fonts and reads `captionTemplates` specs from `/api/jobs/{id}/studio` boot JSON; live word/keyword/emoji/hook/CTA/progress/box/glow/underline/tilt styling; 9:16 preview frame) | `studio-native.js`, `ovc.css`, `StudioService` |
 | Caption styling (size/pos/colors/upper/box/stroke/shadow) | W + N | Done | editConfig `caption` |
 | AI keyword highlights + emojis + auto-style map | N | Done | `ClipAutoStyle`, editConfig + ASS tags |
 | Inline caption word editing / fix everywhere | W + N | Done (inline word edit in both; fix-all replace in wrapped and native Studio) | wrapped editor, native Studio word editor |
@@ -28,7 +29,7 @@ Legend: **Done** = implemented; **W** = wrapped Clipmint editor; **N** = native 
 | Hook title + progress bar | W + N | Done | ASS hook style + drawbox progress |
 | Look: 8 presets + bri/con/sat/vignette/grain/bars | W + N | Done | `StudioEditConfig.LOOK_PRESETS`, builder eq/colorbalance/vignette/noise/drawbox |
 | Transitions at cuts (zoom/flash/whip/glitch/dip) | W + N | Done (xfade mapping native; full canvas in wrapped) | builder `XFADE` |
-| Aspect 9:16 / 1:1 / 16:9 + auto-reframe face tracking | W + N | Done (MediaPipe wrapped; native continuous per-frame keyframed crop expressions from optional OpenCV 4.x tracking verified with real videos, center fallback) | `FaceTrackService`, `AutoReframe`, `track_faces.py` |
+| Aspect 9:16 / 1:1 / 16:9 + auto-reframe face tracking | W + N | Done (MediaPipe wrapped; native continuous per-frame keyframed crop expressions from optional OpenCV 4.x tracking verified with real videos, center fallback; OpenCV 4.x prerequisite check + `ovc.face-tracking.enabled` Setup/Settings toggle) | `FaceTrackService`, `AutoReframe`, `track_faces.py`, `PrerequisiteService` |
 | Gaming split layout (manual boxes, ratio, top/bottom) | W + N | Done (native auto corner-webcam/two-speaker detection verified with real faces, manual normalized boxes + detect/apply UI, 50/50, 40/60, 30/70 presets, facecam top/bottom, gameplay up/down; full canvas drawing in wrapped) | `AutoReframe`, `/api/jobs/{id}/tracking`, native Layout tab |
 | Brand kits (logo, pos/size/opacity, CTA, saved profiles) | N + W | Done | `BrandKit`, `/api/brand-kits`, native Brand/Audio tabs |
 | Audio: voice enhance + music + auto-ducking | W + N | Done | highpass/acompressor/loudnorm + sidechaincompress |

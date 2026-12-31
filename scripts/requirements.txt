@@ -12,3 +12,8 @@ scenedetect>=0.6.1
 #   python -m pip install "opencv-python-headless>=4.8,<5"
 # OpenCV 5.x removed cv2.CascadeClassifier, which the bundled Haar face detector uses;
 # install the 4.x release line or update scripts/track_faces.py first.
+#
+# Optional color emoji PNG overlays (scripts/render_emoji.py): Pillow renders
+# emoji with the OS color emoji font; native renderer falls back to ASS glyphs
+# when Pillow/font is unavailable.
+#   python -m pip install "pillow>=10"

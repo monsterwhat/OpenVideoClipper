@@ -146,6 +146,9 @@ public class OvcConfig {
     @ConfigProperty(name = "ovc.audio-events.merge-gap", defaultValue = "0.5")
     double audioEventsMergeGap;
 
+    @ConfigProperty(name = "ovc.face-tracking.enabled", defaultValue = "true")
+    boolean faceTrackingEnabled;
+
     private Path storagePath;
     private boolean configured;
     private Path configFilePath;
@@ -237,6 +240,7 @@ public class OvcConfig {
             this.audioEventsThreshold = Double.parseDouble(props.getProperty("audio-events.threshold", String.valueOf(audioEventsThreshold)));
             this.audioEventsMinDuration = Double.parseDouble(props.getProperty("audio-events.min-duration", String.valueOf(audioEventsMinDuration)));
             this.audioEventsMergeGap = Double.parseDouble(props.getProperty("audio-events.merge-gap", String.valueOf(audioEventsMergeGap)));
+            this.faceTrackingEnabled = Boolean.parseBoolean(props.getProperty("face-tracking.enabled", String.valueOf(faceTrackingEnabled)));
             this.configured = Boolean.parseBoolean(props.getProperty("configured", "false"));
 
             try {
@@ -296,6 +300,7 @@ public class OvcConfig {
             props.setProperty("audio-events.threshold", String.valueOf(audioEventsThreshold));
             props.setProperty("audio-events.min-duration", String.valueOf(audioEventsMinDuration));
             props.setProperty("audio-events.merge-gap", String.valueOf(audioEventsMergeGap));
+            props.setProperty("face-tracking.enabled", String.valueOf(faceTrackingEnabled));
             props.setProperty("configured", String.valueOf(configured));
             try (var out = Files.newOutputStream(configFilePath)) {
                 props.store(out, "OVC Configuration");
@@ -430,6 +435,9 @@ public class OvcConfig {
 
     public double getAudioEventsMergeGap() { return audioEventsMergeGap; }
     public void setAudioEventsMergeGap(double audioEventsMergeGap) { this.audioEventsMergeGap = audioEventsMergeGap; }
+
+    public boolean isFaceTrackingEnabled() { return faceTrackingEnabled; }
+    public void setFaceTrackingEnabled(boolean faceTrackingEnabled) { this.faceTrackingEnabled = faceTrackingEnabled; }
 
     public boolean isConfigured() { return configured; }
     public void setConfigured(boolean configured) { this.configured = configured; }

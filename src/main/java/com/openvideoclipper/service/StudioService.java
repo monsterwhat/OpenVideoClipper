@@ -105,6 +105,7 @@ public class StudioService {
         result.put("brandKits", brands);
         result.put("analysisOptions", readJsonObject(job.getAnalysisOptionsJson()));
         result.put("templates", com.openvideoclipper.service.studio.AssSubtitleBuilder.templateNames());
+        result.put("captionTemplates", com.openvideoclipper.service.studio.AssSubtitleBuilder.templateSpecs());
         result.put("lookPresets", com.openvideoclipper.service.studio.StudioEditConfig.LOOK_PRESETS);
         result.put("translationLanguages", com.openvideoclipper.service.AiStudioService.TRANSLATION_LANGUAGES);
         return result;

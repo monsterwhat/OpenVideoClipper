@@ -244,6 +244,7 @@ public class OvcController {
         @FormParam("audioEventsThreshold") String audioEventsThreshold,
         @FormParam("audioEventsMinDuration") String audioEventsMinDuration,
         @FormParam("audioEventsMergeGap") String audioEventsMergeGap,
+        @FormParam("faceTrackingEnabled") String faceTrackingEnabled,
         @FormParam("provider") String provider
     ) {
         if (storagePath == null || storagePath.isBlank()) {
@@ -271,7 +272,8 @@ public class OvcController {
                 ? audioEventsModel : config.getAudioEventsModel(),
             parseOrDefault(audioEventsThreshold, config.getAudioEventsThreshold()),
             parseOrDefault(audioEventsMinDuration, config.getAudioEventsMinDuration()),
-            parseOrDefault(audioEventsMergeGap, config.getAudioEventsMergeGap())
+            parseOrDefault(audioEventsMergeGap, config.getAudioEventsMergeGap()),
+            Boolean.parseBoolean(faceTrackingEnabled)
         );
         return Response.seeOther(URI.create("/")).build();
     }
@@ -286,6 +288,7 @@ public class OvcController {
             case "transformers" -> prereqService.checkTransformers();
             case "soundfile" -> prereqService.checkSoundfile();
             case "audio-events" -> prereqService.checkAudioEvents();
+            case "face-tracking" -> prereqService.checkFaceTracking();
             default -> new PrerequisiteService.Prerequisite(id, id, false, null, "Unknown");
         };
         return fragmentsPrereqCheck
@@ -452,7 +455,8 @@ public class OvcController {
             @FormParam("audioEventsModel") String audioEventsModel,
             @FormParam("audioEventsThreshold") String audioEventsThreshold,
             @FormParam("audioEventsMinDuration") String audioEventsMinDuration,
-            @FormParam("audioEventsMergeGap") String audioEventsMergeGap
+            @FormParam("audioEventsMergeGap") String audioEventsMergeGap,
+            @FormParam("faceTrackingEnabled") String faceTrackingEnabled
     ) {
         settingsService.saveSettings(
             llmProvider,
@@ -492,7 +496,8 @@ public class OvcController {
             audioEventsModel,
             parseOrDefault(audioEventsThreshold, 0.35),
             parseOrDefault(audioEventsMinDuration, 1.0),
-            parseOrDefault(audioEventsMergeGap, 0.5)
+            parseOrDefault(audioEventsMergeGap, 0.5),
+            Boolean.parseBoolean(faceTrackingEnabled)
         );
         return Response.seeOther(java.net.URI.create("/settings?saved=true")).build();
     }

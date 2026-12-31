@@ -19,7 +19,8 @@ public class PrerequisiteService {
             checkTorch(),
             checkTransformers(),
             checkSoundfile(),
-            checkAudioEvents()
+            checkAudioEvents(),
+            checkFaceTracking()
         );
     }
 
@@ -82,6 +83,35 @@ public class PrerequisiteService {
         return new Prerequisite("audio-events", "Audio Events (AST)", false, null, hint);
     }
 
+    /** Optional OpenCV 4.x face tracking (Haar cascade API removed in OpenCV 5.x). */
+    public Prerequisite checkFaceTracking() {
+        String hint = "pip install \"opencv-python-headless>=4.8,<5\"";
+        try {
+            ProcessBuilder pb = new ProcessBuilder(
+                findPython(), "-c",
+                "import cv2; cv2.CascadeClassifier; print('cv2', cv2.__version__)"
+            );
+            pb.redirectErrorStream(true);
+            Process p = pb.start();
+            StringBuilder out = new StringBuilder();
+            try (var reader = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
+                String line;
+                while ((line = reader.readLine()) != null) out.append(line);
+            }
+            boolean done = p.waitFor(30, TimeUnit.SECONDS);
+            if (done && p.exitValue() == 0) {
+                String version = out.toString().trim();
+                if (version.length() > 80) version = version.substring(0, 80) + "...";
+                return new Prerequisite("face-tracking", "Face Tracking (OpenCV 4.x)", true,
+                    version.isEmpty() ? "ok" : version, null);
+            }
+        } catch (Exception e) {
+            com.openvideoclipper.utils.LogUtil.warn(
+                "[PrerequisiteService] Face tracking prerequisite check failed: " + e.getMessage());
+        }
+        return new Prerequisite("face-tracking", "Face Tracking (OpenCV 4.x)", false, null, hint);
+    }
+
     private Prerequisite checkCmd(String cmd, String arg, String label, String hint) {
         try {
             ProcessBuilder pb = new ProcessBuilder(cmd, arg);
@@ -102,7 +132,10 @@ public class PrerequisiteService {
                 if (version.length() > 80) version = version.substring(0, 80) + "...";
                 return new Prerequisite(cmd, label, true, version, null);
             }
-        } catch (Exception ignored) {}
+        } catch (Exception e) {
+            com.openvideoclipper.utils.LogUtil.warn(
+                "[PrerequisiteService] Prerequisite check '" + cmd + "' failed: " + e.getMessage());
+        }
 
         return new Prerequisite(cmd, label, false, null, hint);
     }
@@ -129,7 +162,10 @@ public class PrerequisiteService {
                 return new Prerequisite(pkg, label, true, version.length() > 0 ? version : "ok",
                     null);
             }
-        } catch (Exception ignored) {}
+        } catch (Exception e) {
+            com.openvideoclipper.utils.LogUtil.warn(
+                "[PrerequisiteService] Python package check '" + pkg + "' failed: " + e.getMessage());
+        }
 
         return new Prerequisite(pkg, label, false, null,
             "pip install " + pkg);
@@ -141,7 +177,10 @@ public class PrerequisiteService {
             pb.redirectErrorStream(true);
             Process p = pb.start();
             if (p.waitFor(5, TimeUnit.SECONDS) && p.exitValue() == 0) return "python";
-        } catch (Exception ignored) {}
+        } catch (Exception e) {
+            com.openvideoclipper.utils.LogUtil.warn(
+                "[PrerequisiteService] Python probe failed, trying python3: " + e.getMessage());
+        }
         return "python3";
     }
 

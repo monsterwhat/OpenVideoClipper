@@ -95,16 +95,16 @@ class AssSubtitleBuilderTest {
             List.of(new AssSubtitleBuilder.Word("EXTRAORDINARILY", 0, 0.5, 0),
                 new AssSubtitleBuilder.Word("LONG", 0.6, 1.0, 1),
                 new AssSubtitleBuilder.Word("WORDS", 1.1, 1.4, 2)), opt);
-        // Canvas target size = round(W * 0.088 * scale * size/100) = 95; libass
-        // style size is compensated for the measured Arial Black render ratio.
-        assertTrue(r.ass().contains("Style: Caption,Arial Black,140,"), r.ass());
+        // Canvas target size = round(W * 0.088 * scale * size/100) = 95; Montserrat
+        // Black's measured libass scale is 0.641 -> style size round(95/0.641) = 148.
+        assertTrue(r.ass().contains("Style: Caption,Montserrat Black,148,"), r.ass());
         assertTrue(r.ass().contains("\\N") || r.ass().contains("\\fs"), "long captions should wrap or fit");
         assertTrue(r.ass().contains("WrapStyle: 2"), "explicit wrapping avoids libass overflow");
         AssSubtitleBuilder.Options clean = new AssSubtitleBuilder.Options();
         clean.template = "clean";
         AssSubtitleBuilder.Result cr = AssSubtitleBuilder.build(1080, 1920, 0, 4, words(), clean);
-        // Clean Canvas target = round(1080 * 0.088 * 0.78) = 74; Segoe UI ratio 0.75 => 99
-        assertTrue(cr.ass().contains("Style: Caption,Segoe UI,99,"), cr.ass());
+        // Clean Canvas target = round(1080 * 0.088 * 0.78) = 74; Figtree scale 0.837 -> 88.
+        assertTrue(cr.ass().contains("Style: Caption,Figtree,88,"), cr.ass());
     }
 
     @Test
@@ -145,12 +145,14 @@ class AssSubtitleBuilderTest {
         assertTrue(dr.ass().contains("\\1a&H8C&"), dr.ass());
         assertTrue(dr.ass().contains("\\move("), dr.ass());
 
-        // Cinema: reveal words pop in at word start with scale animation.
+        // Cinema: reveal words pop in at word start with a multi-\t easeOutBack chain.
         AssSubtitleBuilder.Options cinema = new AssSubtitleBuilder.Options();
         cinema.template = "cinema";
         cinema.upper = true;
         AssSubtitleBuilder.Result cr = AssSubtitleBuilder.build(1080, 1920, 0, 4, words(), cinema);
-        assertTrue(cr.ass().contains("\\fscx41\\fscy50"), "cinema reveal pop + condensed width: " + cr.ass());
+        assertTrue(cr.ass().contains("Style: Caption,Bebas Neue,"), cr.ass());
+        assertTrue(cr.ass().contains("\\fscx50\\fscy50\\t(0,36,\\fscx85\\fscy85)\\t(36,72,\\fscx101\\fscy101)"),
+            "cinema reveal easeOutBack overshoot chain: " + cr.ass());
 
         // Bounce: group tilt uses \frz.
         AssSubtitleBuilder.Options bounce = new AssSubtitleBuilder.Options();
@@ -180,5 +182,73 @@ class AssSubtitleBuilderTest {
         assertTrue(r.ass().contains("\\N"), r.ass());
         assertTrue(r.ass().contains("\\move("), "CTA slides in: " + r.ass());
         assertTrue(r.ass().contains("\\p1"), "hook card + CTA pill vector shapes");
+    }
+
+    @Test
+    void bundledFontFamiliesAndSharedPreviewSpecs() {
+        Map<String, String> expectedFonts = Map.of(
+            "hustle", "Montserrat Black",
+            "bounce", "Luckiest Guy",
+            "highlight", "Archivo Black",
+            "neon", "Poppins ExtraBold",
+            "deepdive", "Poppins Bold",
+            "karaoke", "Montserrat ExtraBold",
+            "cinema", "Bebas Neue",
+            "marker", "Permanent Marker",
+            "clean", "Figtree");
+        for (String key : AssSubtitleBuilder.templateKeys()) {
+            AssSubtitleBuilder.Options opt = new AssSubtitleBuilder.Options();
+            opt.template = key;
+            AssSubtitleBuilder.Result r = AssSubtitleBuilder.build(1080, 1920, 0, 4, words(), opt);
+            assertTrue(r.ass().contains("Style: Caption," + expectedFonts.get(key) + ","),
+                key + " should use bundled font " + expectedFonts.get(key) + ": " + r.ass());
+            assertTrue(r.ass().contains("Style: Hook,Archivo Black,"), r.ass());
+            assertTrue(r.ass().contains("Style: CTA,Poppins ExtraBold,"), r.ass());
+        }
+        var specs = AssSubtitleBuilder.templateSpecs();
+        assertEquals(9, specs.size());
+        assertEquals("hustle", specs.get(0).get("key"));
+        assertEquals("Montserrat", specs.get(0).get("previewFamily"));
+        assertEquals(900, specs.get(0).get("previewWeight"));
+        assertTrue(specs.get(0).containsKey("glow"));
+        assertTrue(specs.get(0).containsKey("lineHeight"));
+    }
+
+    @Test
+    void easeOutBackChainForActiveWord() {
+        AssSubtitleBuilder.Options opt = new AssSubtitleBuilder.Options();
+        opt.template = "hustle";
+        opt.upper = true;
+        AssSubtitleBuilder.Result r = AssSubtitleBuilder.build(1080, 1920, 0, 4, words(), opt);
+        // Active scale 0.10 * easeOutBack, peak ~1.099 -> fscx111 at x=0.6.
+        assertTrue(r.ass().contains("\\fscx111\\fscy111"), "active word overshoot expected: " + r.ass());
+        assertTrue(r.ass().contains("\\t(0,32,\\fscx107\\fscy107)"), r.ass());
+        assertTrue(r.ass().contains("\\t(64,96,\\fscx111\\fscy111)"), r.ass());
+        assertTrue(r.ass().contains("\\t(96,128,\\fscx110\\fscy110)"), r.ass());
+    }
+
+    @Test
+    void emojiOverlayModeReturnsCuesAndOmitsAssEmoji() {
+        AssSubtitleBuilder.Options opt = new AssSubtitleBuilder.Options();
+        opt.template = "hustle";
+        opt.upper = true;
+        opt.emojiMap = Map.of("money", "💰");
+        opt.emojiAsOverlay = true;
+        AssSubtitleBuilder.Result r = AssSubtitleBuilder.build(1080, 1920, 0, 5, words(), opt);
+        assertFalse(r.ass().contains("Dialogue: 3,"), "ASS emoji event should be suppressed in overlay mode");
+        assertEquals(1, r.emojiCues().size());
+        AssSubtitleBuilder.EmojiCue cue = r.emojiCues().get(0);
+        assertEquals("💰", cue.emoji());
+        assertEquals(540, cue.centerX());
+        assertTrue(cue.fontSize() >= 100);
+        assertTrue(cue.end() > cue.start());
+        // Default mode still falls back to ASS emoji glyphs + exposes cues.
+        AssSubtitleBuilder.Options fallback = new AssSubtitleBuilder.Options();
+        fallback.template = "hustle";
+        fallback.upper = true;
+        fallback.emojiMap = Map.of("money", "💰");
+        AssSubtitleBuilder.Result fr = AssSubtitleBuilder.build(1080, 1920, 0, 5, words(), fallback);
+        assertTrue(fr.ass().contains("Dialogue: 3,"), fr.ass());
+        assertEquals(1, fr.emojiCues().size());
     }
 }

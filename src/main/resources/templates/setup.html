@@ -269,6 +269,15 @@
                 </div>
 
                 <div class="field">
+                    <label class="label">Face Tracking <span class="has-text-grey-light">(optional, OpenCV 4.x)</span></label>
+                    <label class="checkbox">
+                        <input type="checkbox" name="faceTrackingEnabled" value="true" {#if config.faceTrackingEnabled}checked{/if}>
+                        Enable OpenCV face/webcam tracking for native auto-reframe and split-screen layouts
+                    </label>
+                    <p class="help">Install optional dependency: <code>python -m pip install "opencv-python-headless&gt;=4.8,&lt;5"</code>. When unavailable or disabled, native renders use center crop and the default split layout.</p>
+                </div>
+
+                <div class="field">
                     <label class="label">Transcription Provider</label>
                     <div class="control">
                         <div class="select is-fullwidth">
