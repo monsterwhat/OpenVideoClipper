@@ -57,6 +57,7 @@ public class StudioEditConfig {
     public String style = "";               // Clipmint style preset name (cosmetic)
     public String zoomStyle = "smart";
     public double zoom = 100;               // manual zoom %
+    public double zoomIntensity = 100;      // smart zoom punch-in strength % (50-200)
     public double start = -1;               // optional trim override
     public double end = -1;
 
@@ -145,6 +146,8 @@ public class StudioEditConfig {
         c.style = str(first(m.get("style"), ""), "");
         c.zoomStyle = str(first(m.get("zoomStyle"), clipmint.get("zoomStyle"), "smart"), "smart");
         c.zoom = dbl(first(m.get("zoom"), clipmint.get("zoom"), 100), 100);
+        c.zoomIntensity = Math.max(50, Math.min(200,
+            dbl(first(m.get("zoomIntensity"), clipmint.get("zoomIntensity"), 100), 100)));
         c.start = dbl(first(m.get("start"), -1), -1);
         c.end = dbl(first(m.get("end"), -1), -1);
 

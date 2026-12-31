@@ -195,12 +195,82 @@ class RenderCommandBuilderTest {
     }
 
     @Test
+    void animatedEmojiSequenceIsTimeShiftedAndHoldsLastFrame() throws Exception {
+        RenderCommandBuilder.Input in = baseInput();
+        Path dir = java.nio.file.Files.createTempDirectory("ovc-emoji-anim");
+        Path png = dir.resolve("emoji-0.png");
+        try {
+            java.awt.image.BufferedImage img = new java.awt.image.BufferedImage(20, 20,
+                java.awt.image.BufferedImage.TYPE_INT_ARGB);
+            javax.imageio.ImageIO.write(img, "png", png.toFile());
+            Path pattern = dir.resolve("emoji-0-%03d.png");
+            for (int i = 0; i < 3; i++) {
+                java.nio.file.Files.copy(png, Path.of(String.format(pattern.toString(), i)));
+            }
+            in.emojiOverlays = List.of(new RenderCommandBuilder.EmojiOverlay(
+                png, pattern, 3, 15, 1.2, 2.5, 540, 1100, 200, 180));
+            RenderCommandBuilder.Plan plan = RenderCommandBuilder.build(in);
+            String f = plan.filterScript();
+            assertTrue(plan.args().contains("-framerate"), plan.args().toString());
+            assertTrue(plan.args().contains("15"), plan.args().toString());
+            assertTrue(plan.args().contains(pattern.toAbsolutePath().toString()), plan.args().toString());
+            assertTrue(f.contains("setpts=PTS+1.2/TB[emo0S]"), f);
+            assertTrue(f.contains("eof_action=repeat:shortest=0[vemo0]"), f);
+        } finally {
+            try (var stream = java.nio.file.Files.walk(dir)) {
+                stream.sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
+                    try { java.nio.file.Files.deleteIfExists(p); } catch (Exception ignored) { }
+                });
+            }
+        }
+    }
+
+    @Test
+    void animatedEmojiWithMissingFramesFallsBackToStaticLoop() throws Exception {
+        RenderCommandBuilder.Input in = baseInput();
+        Path dir = java.nio.file.Files.createTempDirectory("ovc-emoji-missing");
+        Path png = dir.resolve("emoji-0.png");
+        try {
+            java.awt.image.BufferedImage img = new java.awt.image.BufferedImage(8, 8,
+                java.awt.image.BufferedImage.TYPE_INT_ARGB);
+            javax.imageio.ImageIO.write(img, "png", png.toFile());
+            Path pattern = dir.resolve("emoji-0-%03d.png");
+            in.emojiOverlays = List.of(new RenderCommandBuilder.EmojiOverlay(
+                png, pattern, 3, 15, 1.0, 2.0, 50, 50, 40, 40));
+            RenderCommandBuilder.Plan plan = RenderCommandBuilder.build(in);
+            String f = plan.filterScript();
+            assertFalse(f.contains("setpts=PTS+1/TB"));
+            assertTrue(f.contains("overlay=x=30:y=30:enable='between(t,1,2)':eof_action=pass[vemo0]"), f);
+        } finally {
+            try { java.nio.file.Files.deleteIfExists(png); } catch (Exception ignored) { }
+            try { java.nio.file.Files.deleteIfExists(dir); } catch (Exception ignored) { }
+        }
+    }
+
+    @Test
     void progressBarDrawsTrackAndFill() {
         RenderCommandBuilder.Input in = baseInput();
         RenderCommandBuilder.Plan plan = RenderCommandBuilder.build(in);
         String f = plan.filterScript();
         assertTrue(f.contains("color=white@0.25:t=fill[vprogtrack]"), f);
         assertTrue(f.contains("color=#ffd600@1.0:t=fill[vprog]"), f);
+    }
+
+    @Test
+    void smartZoomEventsAddScaleCropWrapperAfterLayout() {
+        RenderCommandBuilder.Input in = baseInput();
+        in.zoomEvents = List.of(
+            new SmartZoom.ZoomEvent("cut", 2.0, 2.0, 1.07, "Zoom cut (in)"),
+            new SmartZoom.ZoomEvent("punch", 3.0, 4.0, 1.12, "Punch-in"));
+        RenderCommandBuilder.Plan plan = RenderCommandBuilder.build(in);
+        String f = plan.filterScript();
+        int layout = f.indexOf("force_original_aspect_ratio=increase");
+        int zoom = f.indexOf("[vlayout]scale=w='2*trunc(1080*(");
+        int look = f.indexOf("[vzoom]eq=");
+        assertTrue(layout >= 0 && zoom > layout && look > zoom, f);
+        assertTrue(f.contains(":eval=frame,crop=1080:1920:x='(in_w-out_w)/2':y='(in_h-out_h)/2',setsar=1[vzoom]"), f);
+        assertTrue(f.contains("gte(t,2)"), f);
+        assertTrue(f.contains("between(t,3,4.45)"), f);
     }
 
     @Test

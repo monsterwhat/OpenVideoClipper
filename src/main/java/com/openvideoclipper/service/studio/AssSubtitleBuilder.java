@@ -59,6 +59,8 @@ public class AssSubtitleBuilder {
         public String ctaColor = "#ffd600";
         /** When true, omit ASS emoji dialogue events and expose EmojiCue list for PNG overlays. */
         public boolean emojiAsOverlay = false;
+        /** Optional runtime-calibrated per-family libass/AWT scale factors (null = measured defaults). */
+        public Map<String, Double> fontScales = null;
     }
 
     /** One Canvas-style above-caption emoji cue, in output-frame coordinates/times. */
@@ -150,6 +152,13 @@ public class AssSubtitleBuilder {
     public static String templateLabel(String key) {
         Tpl t = TEMPLATES.getOrDefault(key, TEMPLATES.get("hustle"));
         return t.name;
+    }
+
+    /** Caption words-per-group limit for a template key (used by native smart zoom beat grouping). */
+    public static int templateWordLimit(String key) {
+        Tpl t = TEMPLATES.getOrDefault(key == null ? "hustle" : key.toLowerCase(Locale.ROOT),
+            TEMPLATES.get("hustle"));
+        return t.per;
     }
 
     /**
@@ -378,9 +387,11 @@ public class AssSubtitleBuilder {
         // system fonts smaller than Java AWT/browser metrics on this stack, so the
         // ASS style size is compensated per family while layout uses the Canvas
         // size as the width proxy.
+        Map<String, Double> fontScales = opt.fontScales != null && !opt.fontScales.isEmpty()
+            ? opt.fontScales : NATIVE_FONT_SCALE;
         int baseSize = (int) Math.round(width * 0.088 * (Math.max(1, opt.size) / 100.0) * tpl.scale);
         baseSize = Math.max(18, baseSize);
-        int assSize = assFontSize(baseSize, tpl.font);
+        int assSize = assFontSize(baseSize, tpl.font, fontScales);
         int marginH = (int) Math.round(width * 0.08);
         int marginV = (int) Math.round(height * 0.04);
         int posY = (int) Math.round(height * (Math.max(10, Math.min(95, opt.pos)) / 100.0));
@@ -414,12 +425,12 @@ public class AssSubtitleBuilder {
                 3, Math.max(2, (int) Math.round(baseSize * 0.28)), 0, 5, marginH, marginH, marginV);
 
             int hookSize = Math.max(16, (int) Math.round(width * 0.062));
-            appendStyle(ass, "Hook", NativeFonts.ARCHIVO_BLACK, assFontSize(hookSize, NativeFonts.ARCHIVO_BLACK),
+            appendStyle(ass, "Hook", NativeFonts.ARCHIVO_BLACK, assFontSize(hookSize, NativeFonts.ARCHIVO_BLACK, fontScales),
                 assColour("#0b0b0b", "00"), assColour("#0b0b0b", "00"),
                 assColour("#000000", "00"), "&H00000000", false, false,
                 1, 0, 0, 5, marginH, marginH, marginV);
             int ctaSize = Math.max(14, (int) Math.round(width * 0.05));
-            appendStyle(ass, "CTA", NativeFonts.POPPINS_EXTRABOLD, assFontSize(ctaSize, NativeFonts.POPPINS_EXTRABOLD),
+            appendStyle(ass, "CTA", NativeFonts.POPPINS_EXTRABOLD, assFontSize(ctaSize, NativeFonts.POPPINS_EXTRABOLD, fontScales),
                 assColour("#0b0b0b", "00"), assColour("#0b0b0b", "00"),
                 assColour("#000000", "00"), "&H00000000", false, false,
                 1, 0, 0, 5, marginH, marginH, marginV);
@@ -429,13 +440,13 @@ public class AssSubtitleBuilder {
             // ---- Hook title (first 3.2s, matches Canvas drawHook) ----
             if (opt.hook && opt.hookText != null && !opt.hookText.isBlank()) {
                 double hookEnd = Math.min(outDur, 3.2);
-                renderHook(ass, metrics, width, height, hookEnd, opt.hookText.trim(), hi, hookSize);
+                renderHook(ass, metrics, width, height, hookEnd, opt.hookText.trim(), hi, hookSize, fontScales);
             }
             // ---- CTA pill (last 2.4s, matches Canvas drawBrand) ----
             if (opt.cta && opt.ctaText != null && !opt.ctaText.isBlank() && outDur > 0.5) {
                 double ctaStart = Math.max(0, outDur - 2.4);
                 renderCta(ass, metrics, width, height, outDur, ctaStart, opt.ctaText.trim(),
-                    validColor(opt.ctaColor, hi), ctaSize);
+                    validColor(opt.ctaColor, hi), ctaSize, fontScales);
             }
 
             // ---- Caption groups ----
@@ -446,10 +457,12 @@ public class AssSubtitleBuilder {
                 if (g.showEnd <= g.showStart) continue;
                 if (tpl.wipe) {
                     renderKaraokeGroup(ass, metrics, width, height, clipStart, outDur, g, tpl,
-                        baseSize, fg, hi, hi2, marginH, marginV, posY, emojiCues, opt.emojiAsOverlay);
+                        baseSize, fg, hi, hi2, marginH, marginV, posY, emojiCues, opt.emojiAsOverlay,
+                        fontScales);
                 } else {
                     renderGroup(ass, metrics, width, height, clipStart, outDur, g, tpl,
-                        baseSize, fg, hi, hi2, marginH, marginV, posY, gi, emojiCues, opt.emojiAsOverlay);
+                        baseSize, fg, hi, hi2, marginH, marginV, posY, gi, emojiCues, opt.emojiAsOverlay,
+                        fontScales);
                 }
                 dialogueGroups++;
             }
@@ -462,7 +475,8 @@ public class AssSubtitleBuilder {
     }
 
     private static void renderHook(StringBuilder ass, TextMetrics metrics, int W, int H,
-                                   double hookEnd, String text, String hi, int size) {
+                                   double hookEnd, String text, String hi, int size,
+                                   Map<String, Double> fontScales) {
         String upper = text.toUpperCase(Locale.ROOT);
         List<String> lines = wrapText(metrics, NativeFonts.ARCHIVO_BLACK, false, size,
             upper, W * 0.78, 0);
@@ -496,7 +510,7 @@ public class AssSubtitleBuilder {
         shapeEvent(ass, 0, 0, hookEnd, accentPath, hi, "00", hookEnd >= 3.2 ? 400 : 0);
         String txt = String.join("\n", lines);
         String tags = "{\\an5\\pos(" + cx + "," + cy + ")\\frz" + fmt1(deg)
-            + "\\fs" + assFontSize(size, NativeFonts.ARCHIVO_BLACK)
+            + "\\fs" + assFontSize(size, NativeFonts.ARCHIVO_BLACK, fontScales)
             + scaleChainTags(u -> Math.max(0.05, easeOutBack(u)), 350)
             + "\\fad(120," + (hookEnd >= 3.2 ? 400 : 0) + ")}";
         ass.append("Dialogue: 2,").append(assTime(0)).append(",").append(assTime(hookEnd))
@@ -504,7 +518,8 @@ public class AssSubtitleBuilder {
     }
 
     private static void renderCta(StringBuilder ass, TextMetrics metrics, int W, int H,
-                                  double outDur, double start, String text, String color, int size) {
+                                  double outDur, double start, String text, String color, int size,
+                                  Map<String, Double> fontScales) {
         double tw = metrics.width(NativeFonts.POPPINS_EXTRABOLD, false, size, text, 0);
         double maxTextW = W * 0.84;
         if (tw > maxTextW) {
@@ -518,7 +533,7 @@ public class AssSubtitleBuilder {
         String path = roundedRectPath(cx - boxW / 2.0, cy - boxH / 2.0, boxW, boxH, boxH / 2.0);
         shapeEvent(ass, 0, start, outDur, path, color, "00", 0);
         String tags = "{\\an5\\move(" + cx + "," + (cy + (int) Math.round(H * 0.08)) + ","
-            + cx + "," + cy + ",0,400)\\fs" + assFontSize(size, NativeFonts.POPPINS_EXTRABOLD) + "\\fad(250,0)}";
+            + cx + "," + cy + ",0,400)\\fs" + assFontSize(size, NativeFonts.POPPINS_EXTRABOLD, fontScales) + "\\fad(250,0)}";
         ass.append("Dialogue: 2,").append(assTime(start)).append(",").append(assTime(outDur))
            .append(",CTA,,0,0,0,,").append(tags).append(escapeAss(text)).append("\n");
     }
@@ -527,7 +542,8 @@ public class AssSubtitleBuilder {
                                            double clipStart, double outDur, Group g, Tpl tpl,
                                            int size, String fg, String hi, String hi2,
                                            int marginH, int marginV, int posY,
-                                           List<EmojiCue> emojiCues, boolean emojiAsOverlay) {
+                                           List<EmojiCue> emojiCues, boolean emojiAsOverlay,
+                                           Map<String, Double> fontScales) {
         double gs = g.showStart, ge = g.showEnd;
         double cy = clampY(posY, 1, size * tpl.lineHeight, H, marginV);
         double space = metrics.width(tpl.font, tpl.bold, size, " ", 0) + size * tpl.activeScale * 1.3;
@@ -568,14 +584,15 @@ public class AssSubtitleBuilder {
         ass.append("Dialogue: 2,").append(assTime(gs)).append(",").append(assTime(ge))
            .append(",Caption,,0,0,0,,").append(tags).append(text).append("\n");
         emitEmoji(ass, W, size, lh, g, gs, ge, cyAdj, lines.size(), tpl, clipStart,
-            emojiCues, emojiAsOverlay);
+            emojiCues, emojiAsOverlay, fontScales);
     }
 
     private static void renderGroup(StringBuilder ass, TextMetrics metrics, int W, int H,
                                     double clipStart, double outDur, Group g, Tpl tpl,
                                     int size, String fg, String hi, String hi2,
                                     int marginH, int marginV, int posY, int groupIndex,
-                                    List<EmojiCue> emojiCues, boolean emojiAsOverlay) {
+                                    List<EmojiCue> emojiCues, boolean emojiAsOverlay,
+                                    Map<String, Double> fontScales) {
         double gs = g.showStart, ge = g.showEnd;
         double cy = clampY(posY, 1, size * tpl.lineHeight, H, marginV);
         double space = Math.max(metrics.width(tpl.font, tpl.bold, size, " ", 0), size * 0.28)
@@ -655,7 +672,7 @@ public class AssSubtitleBuilder {
             double es = Math.max(gs, em.start - clipStart - 0.05);
             if (es < ge) {
                 addEmojiCueAndMaybeDialogue(ass, em, es, ge, emojiX, emojiY, size,
-                    emojiCues, emojiAsOverlay);
+                    emojiCues, emojiAsOverlay, fontScales);
             }
         }
 
@@ -867,7 +884,8 @@ public class AssSubtitleBuilder {
     private static void emitEmoji(StringBuilder ass, int W, int size, int lh, Group g,
                                   double gs, double ge, double cyAdj, int lineCount,
                                   Tpl tpl, double clipStart,
-                                  List<EmojiCue> emojiCues, boolean emojiAsOverlay) {
+                                  List<EmojiCue> emojiCues, boolean emojiAsOverlay,
+                                  Map<String, Double> fontScales) {
         int emojiIndex = -1;
         for (int i = 0; i < g.words.size(); i++) {
             if (g.words.get(i).emoji != null) { emojiIndex = i; break; }
@@ -879,14 +897,15 @@ public class AssSubtitleBuilder {
         double emojiX = W / 2.0;
         double emojiY = cyAdj - (lineCount - 1) * lh / 2.0 - lh * 0.55 - size * 0.95;
         addEmojiCueAndMaybeDialogue(ass, em, es, ge, emojiX, emojiY, size,
-            emojiCues, emojiAsOverlay);
+            emojiCues, emojiAsOverlay, fontScales);
     }
 
     private static void addEmojiCueAndMaybeDialogue(StringBuilder ass, CWord em,
                                                     double es, double ge,
                                                     double emojiX, double emojiY, int size,
                                                     List<EmojiCue> emojiCues,
-                                                    boolean emojiAsOverlay) {
+                                                    boolean emojiAsOverlay,
+                                                    Map<String, Double> fontScales) {
         if (emojiCues != null) {
             emojiCues.add(new EmojiCue(em.emoji, es, ge,
                 (int) Math.round(emojiX), (int) Math.round(emojiY),
@@ -894,7 +913,7 @@ public class AssSubtitleBuilder {
         }
         if (emojiAsOverlay) return;
         String tags = "{\\an5\\pos(" + (int) Math.round(emojiX) + "," + (int) Math.round(emojiY)
-            + ")\\fnSegoe UI Emoji\\fs" + assFontSize((int) Math.round(size * 1.6), "Segoe UI Emoji")
+            + ")\\fnSegoe UI Emoji\\fs" + assFontSize((int) Math.round(size * 1.6), "Segoe UI Emoji", fontScales)
             + "\\bord0\\shad0"
             + scaleChainTags(u -> Math.max(0.05, easeOutBack(u)), 300)
             + "\\frz-4\\fad(80,0)}";
@@ -924,8 +943,16 @@ public class AssSubtitleBuilder {
         Map.entry("Segoe UI Emoji", 0.75)
     );
 
-    private static int assFontSize(int canvasSize, String font) {
+    public static Map<String, Double> defaultFontScales() {
+        return NATIVE_FONT_SCALE;
+    }
+
+    private static int assFontSize(int canvasSize, String font, Map<String, Double> fontScales) {
         double scale = NATIVE_FONT_SCALE.getOrDefault(font == null ? "" : font, 0.70);
+        if (fontScales != null && font != null) {
+            Double calibrated = fontScales.get(font);
+            if (calibrated != null && calibrated > 0.05) scale = calibrated;
+        }
         return Math.max(8, (int) Math.round(canvasSize / scale));
     }
 

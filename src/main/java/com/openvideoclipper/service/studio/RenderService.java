@@ -421,6 +421,9 @@ public class RenderService {
             if (extractedFonts.isEmpty()) {
                 warn("[RenderService] No bundled caption fonts extracted; falling back to system fonts");
             }
+            // Runtime self-calibration of libass font scale factors for this OS/font (cached).
+            Map<String, Double> calibratedFontScales = FontCalibrator.calibrate(
+                extractedFonts, workDir.resolve("fonts"), workDir, null);
 
             // ASS + SRT
             AssSubtitleBuilder.Options opt = new AssSubtitleBuilder.Options();
@@ -442,6 +445,7 @@ public class RenderService {
             opt.ctaText = cfg.cta;
             opt.ctaColor = cfg.hi;
             opt.emojiAsOverlay = true;
+            opt.fontScales = calibratedFontScales;
             AssSubtitleBuilder.Result ass = AssSubtitleBuilder.build(W, H, 0, totalOut, mappedWords, opt);
             List<RenderCommandBuilder.EmojiOverlay> emojiOverlays = new ArrayList<>();
             if (!ass.emojiCues().isEmpty()) {
@@ -450,7 +454,8 @@ public class RenderService {
                 if (rendered.size() == ass.emojiCues().size()) {
                     for (EmojiRenderService.RenderedEmoji r : rendered) {
                         emojiOverlays.add(new RenderCommandBuilder.EmojiOverlay(
-                            r.png(), r.start(), r.end(), r.centerX(), r.centerY(), r.width(), r.height()));
+                            r.png(), r.framePattern(), r.frameCount(), r.fps(),
+                            r.start(), r.end(), r.centerX(), r.centerY(), r.width(), r.height()));
                     }
                 } else {
                     // Pillow/color emoji unavailable: rebuild ASS with glyph emoji fallback.
@@ -473,6 +478,15 @@ public class RenderService {
             if (impact != null) sfxFiles.put("impact", impact);
             List<SfxScheduler.Cue> sfxCues = SfxScheduler.plan(words, effectivePieces,
                 opt.keywordList, cfg.sfxLevel, cfg.hook, totalOut);
+
+            // Smart zoom: punch-ins on keyword lines + stepped zoom cuts on jump cuts.
+            List<SmartZoom.ZoomEvent> zoomEvents = SmartZoom.plan(mappedWords, opt.keywordList, cfg.keywords,
+                cfg.zoomStyle, cfg.zoomIntensity, totalOut, SmartZoom.cutTimes(effectivePieces),
+                AssSubtitleBuilder.templateWordLimit(cfg.template));
+            if (!zoomEvents.isEmpty()) {
+                info("[RenderService] Smart zoom events for render " + renderId + ": style=" + cfg.zoomStyle
+                    + " intensity=" + cfg.zoomIntensity + "% count=" + zoomEvents.size());
+            }
 
             // B-roll image dimensions for aspect ratio / Ken Burns sizing
             Map<String, int[]> assetDims = new HashMap<>();
@@ -517,6 +531,7 @@ public class RenderService {
             in.hookText = hookText;
             in.ctaText = cfg.cta;
             in.progressColor = cfg.hi != null ? cfg.hi : "#ffd600";
+            in.zoomEvents = zoomEvents;
 
             // Hardware acceleration selection + runtime fallback chain (MP4/H.264 only).
             List<HwAccelProvider> renderChain = List.of(HwAccelProvider.NONE);

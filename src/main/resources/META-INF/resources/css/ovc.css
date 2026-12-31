@@ -846,6 +846,30 @@
 .ns-preview-wrap video { width: 100%; height: 100%; object-fit: cover; display: block; background: #000; }
 .ns-split-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: none; z-index: 2; background: #000; cursor: pointer; }
 .ns-split-play { position: absolute; left: 10px; bottom: 10px; z-index: 8; display: none; align-items: center; justify-content: center; width: 40px; height: 40px; border-radius: 50%; border: 1px solid #ffffff55; background: rgba(0,0,0,.65); color: #fff; font-size: 16px; cursor: pointer; }
+.ns-box-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: none; z-index: 9; background: #000; touch-action: none; cursor: crosshair; }
+.ns-box-bar { position: absolute; top: 8px; left: 8px; right: 8px; z-index: 12; display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; pointer-events: auto; }
+.ns-box-bar .button { background: rgba(0,0,0,.72); color: #fff; border-color: #ffffff44; }
+.ns-box-bar .button.is-info { background: #3aa0ff; color: #07131f; border-color: #3aa0ff; }
+.ns-box-bar .button.is-light { background: rgba(0,0,0,.65); color: #fff; }
+.ns-timeline { position: relative; height: 68px; margin: 10px auto 0; width: min(100%, calc(72vh * 9 / 16)); min-width: 200px; background: #1b1b26; border-radius: 8px; overflow: hidden; touch-action: none; user-select: none; cursor: ew-resize; }
+.ns-tl-tick { position: absolute; top: 2px; font-size: 9px; color: #aaa; transform: translateX(-50%); pointer-events: none; }
+.ns-tl-tick:first-child { transform: none; }
+.ns-tl-tick:last-child { transform: translateX(-100%); }
+.ns-tl-blocks { position: absolute; left: 0; right: 0; top: 18px; bottom: 4px; }
+.ns-tl-block { position: absolute; top: 0; bottom: 0; min-width: 10px; background: rgba(58,160,255,.38); border: 1px solid #3aa0ff; border-radius: 4px; box-sizing: border-box; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+.ns-tl-block.is-selected { background: rgba(255,214,0,.38); border-color: #ffd600; }
+.ns-tl-label { font-size: 10px; color: #fff; white-space: nowrap; pointer-events: none; padding: 0 12px; overflow: hidden; text-overflow: ellipsis; }
+.ns-tl-handle { position: absolute; top: 0; bottom: 0; width: 18px; background: rgba(255,255,255,.28); cursor: ew-resize; touch-action: none; display: flex; align-items: center; justify-content: center; z-index: 2; }
+.ns-tl-handle:before { content: ''; width: 2px; height: 18px; background: #fff; box-shadow: 3px 0 0 #fff, -3px 0 0 #fff; }
+.ns-tl-handle.left { left: 0; border-radius: 4px 0 0 4px; }
+.ns-tl-handle.right { right: 0; border-radius: 0 4px 4px 0; }
+.ns-tl-playhead { position: absolute; top: 0; bottom: 0; width: 2px; background: #ff4d6d; pointer-events: none; z-index: 3; }
+.ns-tl-playhead:before { content: ''; position: absolute; top: 0; left: -5px; border: 6px solid transparent; border-top-color: #ff4d6d; }
+.ns-keys-overlay { position: fixed; inset: 0; background: rgba(0,0,0,.55); z-index: 1000; display: flex; align-items: center; justify-content: center; padding: 16px; }
+.ns-keys-overlay[hidden] { display: none; }
+.ns-keys-card { max-width: 460px; width: 100%; background: #fff; color: #111; }
+[data-theme="dark"] .ns-keys-card { background: #1e1e30; color: #eee; }
+@media (max-width: 600px) { .ns-timeline { height: 60px; } .ns-tl-handle { width: 24px; } }
 .ns-caption-overlay { position: absolute; left: 8%; right: 8%; transform: translateY(-50%); text-align: center; line-height: 1.2; font-family: "Montserrat", sans-serif; letter-spacing: 0; pointer-events: none; z-index: 5; text-wrap: wrap; }
 .ns-pre-word { display: inline-block; margin: 0 .14em; transition: transform .16s cubic-bezier(.2, 1.55, .4, 1), color .12s, background-color .12s, opacity .12s; will-change: transform; paint-order: stroke fill; }
 .ns-pre-emoji { display: block; height: 1.05em; line-height: 1; font-size: 1.5em; font-family: "Segoe UI Emoji", "Noto Color Emoji", "Apple Color Emoji", sans-serif; opacity: 0; transform: scale(.2) rotate(-4deg); transition: transform .3s cubic-bezier(.2, 1.7, .4, 1), opacity .12s; }

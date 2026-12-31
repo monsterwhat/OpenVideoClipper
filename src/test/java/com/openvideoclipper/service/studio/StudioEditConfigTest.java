@@ -43,6 +43,10 @@ class StudioEditConfigTest {
         m.put("export", Map.of("format", "webm", "resolution", "720p", "includeSrt", false));
         m.put("camPos", "bottom");
         m.put("camSplit", 60);
+        m.put("zoomStyle", "punch");
+        m.put("zoomIntensity", 150);
+        m.put("camBox", Map.of("x", 0.1, "y", 0.2, "w", 0.3, "h", 0.4));
+        m.put("gameBox", Map.of("x", 0.0, "y", 0.5, "w", 1.0, "h", 0.5));
 
         StudioEditConfig c = StudioEditConfig.fromMap(m);
         assertEquals("16:9", c.aspect);
@@ -76,6 +80,13 @@ class StudioEditConfigTest {
         assertFalse(c.includeSrt);
         assertFalse(c.splitCamTop);
         assertEquals(60, c.camSplitPct);
+        assertEquals("punch", c.zoomStyle);
+        assertEquals(150, c.zoomIntensity);
+        assertNotNull(c.camBox);
+        assertEquals(0.1, c.camBox.x());
+        assertEquals(0.4, c.camBox.h());
+        assertNotNull(c.gameBox);
+        assertEquals(1.0, c.gameBox.w());
         assertEquals(3.25, c.totalOutputDuration(), 0.01); // 1.75s at 2x + 1.5s (3x clamp) for the second piece
     }
 
@@ -89,6 +100,10 @@ class StudioEditConfigTest {
         cm.put("size", 90);
         cm.put("upper", false);
         cm.put("trans", "dip");
+        cm.put("camBox", Map.of("x", 0.7, "y", 0.02, "w", 0.28, "h", 0.3));
+        cm.put("gameBox", Map.of("x", 0.0, "y", 0.3, "w", 1.0, "h", 0.7));
+        cm.put("zoomStyle", "smart");
+        cm.put("zoomIntensity", 120);
         cm.put("segs", List.of(
             Map.of("a", 0.0, "b", 4.0, "speed", 1.0, "vol", 100),
             Map.of("a", 5.0, "b", 9.0, "speed", 1.5, "vol", 50)));
@@ -104,6 +119,12 @@ class StudioEditConfigTest {
         assertEquals(2, c.pieces.size());
         assertEquals(0.5, c.pieces.get(1).volume);
         assertEquals(1.5, c.pieces.get(1).speed);
+        assertNotNull(c.camBox);
+        assertEquals(0.7, c.camBox.x());
+        assertNotNull(c.gameBox);
+        assertEquals(0.7, c.gameBox.h());
+        assertEquals("smart", c.zoomStyle);
+        assertEquals(120, c.zoomIntensity);
     }
 
     @Test

@@ -100,7 +100,9 @@
         upper: o.upper, hook: o.hook, prog: o.prog, keywords: o.keywords, emojis: o.emojis,
         cutPauses: o.cutPauses, sfxLevel: o.sfxLevel, zoomStyle: o.zoomStyle, aspect: o.aspect,
         layout: o.layout, trackMode: o.trackMode, zoom: o.zoom, manualX: o.manualX,
-        camSplit: o.camSplit, camPos: o.camPos, logoId: o.logoId, logoPos: o.logoPos,
+        camSplit: o.camSplit, camPos: o.camPos, camBox: o.camBox || null, gameBox: o.gameBox || null,
+        zoomIntensity: o.zoomIntensity != null ? o.zoomIntensity : 100,
+        logoId: o.logoId, logoPos: o.logoPos,
         logoSize: o.logoSize, logoOp: o.logoOp, cta: o.cta, ctaOn: o.ctaOn, enhance: o.enhance,
         music: o.music, musicVol: o.musicVol, look: o.look, bri: o.bri, con: o.con, sat: o.sat,
         vig: o.vig, grain: o.grain, bars: o.bars, trans: o.trans, segs: c.segs || null,
@@ -108,6 +110,10 @@
       },
       title: c.title, start: c.start, end: c.end, hookText: c.hookText,
       aspect: o.aspect, layout: o.layout, template: o.tpl,
+      transition: o.trans, zoom: o.zoom, zoomStyle: o.zoomStyle,
+      zoomIntensity: o.zoomIntensity != null ? o.zoomIntensity : 100,
+      camPos: o.camPos, camSplit: o.camSplit,
+      camBox: o.camBox || null, gameBox: o.gameBox || null,
       caption: {
         template: o.tpl, hi: o.hi, hi2: o.hi2, fg: o.fg, pos: o.pos, size: o.size,
         upper: o.upper, keywords: o.keywords, emojis: o.emojis,
@@ -130,11 +136,29 @@
     if (ec.clipmint && typeof ec.clipmint === 'object') {
       Object.keys(ec.clipmint).forEach(function (k) {
         if (['segs', 'ov', 'edits'].indexOf(k) >= 0) return;
-        if (ec.clipmint[k] !== null && ec.clipmint[k] !== undefined) c.o[k] = ec.clipmint[k];
+        if (ec.clipmint[k] === null || ec.clipmint[k] === undefined) {
+          if (k === 'camBox' || k === 'gameBox') delete c.o[k];
+          return;
+        }
+        c.o[k] = ec.clipmint[k];
       });
       if (Array.isArray(ec.clipmint.segs) && ec.clipmint.segs.length) c.segs = ec.clipmint.segs;
       if (Array.isArray(ec.clipmint.ov)) c.ov = ec.clipmint.ov;
       if (ec.clipmint.edits && typeof ec.clipmint.edits === 'object') c.edits = ec.clipmint.edits;
+      // Normalized top-level fields from native Studio should also apply when
+      // they are present alongside a clipmint block.
+      if (ec.camBox) c.o.camBox = ec.camBox;
+      if (ec.gameBox) c.o.gameBox = ec.gameBox;
+      if (ec.camPos) c.o.camPos = ec.camPos;
+      if (ec.camSplit != null) c.o.camSplit = Number(ec.camSplit);
+      if (ec.zoom != null) c.o.zoom = Number(ec.zoom);
+      if (ec.zoomStyle) c.o.zoomStyle = ec.zoomStyle;
+      if (ec.zoomIntensity != null) c.o.zoomIntensity = Number(ec.zoomIntensity);
+      if (Array.isArray(ec.pieces) && ec.pieces.length) {
+        c.segs = ec.pieces.map(function (p) {
+          return { a: p.start, b: p.end, speed: p.speed || 1, vol: Math.round((p.volume == null ? 1 : p.volume) * 100) };
+        });
+      }
     } else {
       // Normalized-only config (possible from native studio): map the shared fields
       if (ec.aspect) c.o.aspect = ec.aspect;
@@ -165,12 +189,13 @@
       if (ec.sfxLevel) c.o.sfxLevel = ec.sfxLevel;
       if (ec.zoomStyle) c.o.zoomStyle = ec.zoomStyle;
       if (ec.zoom != null) c.o.zoom = Number(ec.zoom);
+      if (ec.zoomIntensity != null) c.o.zoomIntensity = Number(ec.zoomIntensity);
       if (ec.start != null && ec.start >= 0) c.start = Number(ec.start);
       if (ec.end != null && ec.end > c.start) c.end = Number(ec.end);
       if (ec.camPos) c.o.camPos = ec.camPos;
       if (ec.camSplit != null) c.o.camSplit = Number(ec.camSplit);
-      if (ec.camBox) c.o.camBox = ec.camBox;
-      if (ec.gameBox) c.o.gameBox = ec.gameBox;
+      if ('camBox' in ec) { if (ec.camBox) c.o.camBox = ec.camBox; else delete c.o.camBox; }
+      if ('gameBox' in ec) { if (ec.gameBox) c.o.gameBox = ec.gameBox; else delete c.o.gameBox; }
       if (ec.ctaOn != null) c.o.ctaOn = !!ec.ctaOn;
       if (ec.cta) c.o.cta = ec.cta;
       if (ec.logoPos) c.o.logoPos = ec.logoPos;

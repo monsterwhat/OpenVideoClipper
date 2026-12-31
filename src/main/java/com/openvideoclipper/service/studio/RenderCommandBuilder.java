@@ -18,8 +18,17 @@ import java.util.Map;
  */
 public class RenderCommandBuilder {
 
-    public record EmojiOverlay(Path png, double start, double end,
-                               int centerX, int centerY, int width, int height) {}
+    public record EmojiOverlay(Path png, Path framePattern, int frameCount, int fps,
+                               double start, double end,
+                               int centerX, int centerY, int width, int height) {
+        public EmojiOverlay(Path png, double start, double end,
+                            int centerX, int centerY, int width, int height) {
+            this(png, null, 0, 0, start, end, centerX, centerY, width, height);
+        }
+        public boolean animated() {
+            return framePattern != null && frameCount > 1 && fps > 0;
+        }
+    }
 
     public static class Input {
         public StudioEditConfig cfg = new StudioEditConfig();
@@ -52,6 +61,8 @@ public class RenderCommandBuilder {
         public String hookText = "";
         public String ctaText = "";
         public String progressColor = "#ffd600";
+        /** Smart zoom punch-ins / zoom cuts on the output timeline (Clipmint zoomStyle). */
+        public List<SmartZoom.ZoomEvent> zoomEvents = new ArrayList<>();
         /** Hardware H.264 encoder for MP4 output (NONE = libx264; ignored for WebM/VP9). */
         public HwAccelProvider hwAccelProvider = HwAccelProvider.NONE;
         /** Whether to attempt hardware decode on the main source input (graceful runtime fallback). */
@@ -130,17 +141,34 @@ public class RenderCommandBuilder {
             sfxInputIdx.add(nextInput++);
         }
 
-        // Emoji PNG overlay inputs (color emoji rendered by EmojiRenderService)
+        // Emoji PNG / animated frame-sequence overlay inputs (color emoji rendered by EmojiRenderService)
+        List<Boolean> emojiAnimated = new ArrayList<>();
         List<Integer> emojiInputIdx = new ArrayList<>();
         for (EmojiOverlay eo : in.emojiOverlays) {
             if (eo == null || eo.png() == null || !Files.exists(eo.png())) {
                 emojiInputIdx.add(null);
+                emojiAnimated.add(false);
                 continue;
             }
-            args.add("-loop");
-            args.add("1");
-            args.add("-i");
-            args.add(eo.png().toAbsolutePath().toString());
+            boolean animated = eo.animated();
+            if (animated) {
+                String pattern = eo.framePattern().toAbsolutePath().toString();
+                Path first = Path.of(String.format(pattern, 0));
+                Path last = Path.of(String.format(pattern, eo.frameCount() - 1));
+                if (!Files.exists(first) || !Files.exists(last)) animated = false;
+            }
+            if (animated) {
+                // Color emoji already includes alpha: render a short RGBA frame sequence at fps.
+                args.add("-framerate"); args.add(String.valueOf(eo.fps()));
+                args.add("-start_number"); args.add("0");
+                args.add("-i"); args.add(eo.framePattern().toAbsolutePath().toString());
+            } else {
+                args.add("-loop");
+                args.add("1");
+                args.add("-i");
+                args.add(eo.png().toAbsolutePath().toString());
+            }
+            emojiAnimated.add(animated);
             emojiInputIdx.add(nextInput++);
         }
 
@@ -287,6 +315,17 @@ public class RenderCommandBuilder {
             vLayout = "vlayout";
         }
 
+        // ─── 2b. Smart zoom wrapper (punch-ins + zoom cuts) ───
+        // Applied after layout/reframe so it wraps the reframed or letterboxed frame;
+        // looks/captions/overlays render on top at the final W×H.
+        if (in.zoomEvents != null && !in.zoomEvents.isEmpty()) {
+            String zExpr = SmartZoom.ffmpegExpr(in.zoomEvents);
+            filters.add("[" + vLayout + "]scale=w='2*trunc(" + W + "*(" + zExpr + ")/2)':h='2*trunc("
+                + H + "*(" + zExpr + ")/2)':eval=frame,crop=" + W + ":" + H
+                + ":x='(in_w-out_w)/2':y='(in_h-out_h)/2',setsar=1[vzoom]");
+            vLayout = "vzoom";
+        }
+
         // ─── 3. Look filters ───────────────────────────────
         double bri = 100, con = 100, sat = 100, gamma = 1.0;
         double vig = cfg.vignette, grain = cfg.grain;
@@ -347,9 +386,18 @@ public class RenderCommandBuilder {
             int ey = (int) Math.round(eo.centerY() - eo.height() / 2.0);
             String emoSrc = "emo" + i + "S";
             String emoOut = "vemo" + i;
-            filters.add("[" + eIdx + ":v]format=rgba[" + emoSrc + "]");
-            filters.add("[" + vCur + "][" + emoSrc + "]overlay=x=" + ex + ":y=" + ey
-                + ":enable='between(t," + f(eo.start()) + "," + f(eo.end()) + ")':eof_action=pass[" + emoOut + "]");
+            boolean animated = i < emojiAnimated.size() && emojiAnimated.get(i);
+            if (animated) {
+                // Shift sequence start to cue time; hold the final upright frame until cue end/pop-out.
+                filters.add("[" + eIdx + ":v]format=rgba,setpts=PTS+" + f(eo.start()) + "/TB[" + emoSrc + "]");
+                filters.add("[" + vCur + "][" + emoSrc + "]overlay=x=" + ex + ":y=" + ey
+                    + ":enable='between(t," + f(eo.start()) + "," + f(eo.end())
+                    + ")':eof_action=repeat:shortest=0[" + emoOut + "]");
+            } else {
+                filters.add("[" + eIdx + ":v]format=rgba[" + emoSrc + "]");
+                filters.add("[" + vCur + "][" + emoSrc + "]overlay=x=" + ex + ":y=" + ey
+                    + ":enable='between(t," + f(eo.start()) + "," + f(eo.end()) + ")':eof_action=pass[" + emoOut + "]");
+            }
             vCur = emoOut;
         }
 

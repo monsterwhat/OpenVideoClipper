@@ -26,8 +26,13 @@ import javax.imageio.ImageIO;
 @ApplicationScoped
 public class EmojiRenderService {
 
-    public record RenderedEmoji(Path png, int width, int height,
-                                double start, double end, int centerX, int centerY) {}
+    public record RenderedEmoji(Path png, Path framePattern, int frameCount, int fps,
+                                int width, int height,
+                                double start, double end, int centerX, int centerY) {
+        public boolean animated() {
+            return framePattern != null && frameCount > 1 && fps > 0;
+        }
+    }
 
     private final ObjectMapper mapper = new ObjectMapper();
 
@@ -47,6 +52,11 @@ public class EmojiRenderService {
                 item.put("emoji", cue.emoji());
                 item.put("size", cue.fontSize());
                 item.put("out", workDir.resolve("emoji-" + i + ".png").toAbsolutePath().toString());
+                item.put("animate", true);
+                item.put("duration", Math.max(0.1, cue.end() - cue.start()));
+                item.put("fps", 15);
+                item.put("maxAnim", 2.5);
+                item.put("framesPrefix", workDir.resolve("emoji-" + i + "-").toAbsolutePath().toString());
                 items.add(item);
             }
             Path plan = workDir.resolve("emoji-plan.json").toAbsolutePath();
@@ -95,8 +105,26 @@ public class EmojiRenderService {
                         LogUtil.warn("[EmojiRenderService] Emoji PNG missing: " + png + "; using ASS fallback");
                         return List.of();
                     }
+                    int frameCount = node.path("frameCount").asInt(0);
+                    int fps = node.path("fps").asInt(0);
+                    Path framePattern = null;
+                    if (frameCount > 1 && fps > 0) {
+                        Path candidate = workDir.resolve("emoji-" + i + "-%03d.png").toAbsolutePath();
+                        if (Files.exists(frameFile(candidate, 0))
+                                && Files.exists(frameFile(candidate, frameCount - 1))) {
+                            framePattern = candidate;
+                        } else {
+                            LogUtil.warn("[EmojiRenderService] Animated frames incomplete for emoji #" + i
+                                + "; using static PNG");
+                        }
+                    }
                     int w = node.path("width").asInt(0);
                     int h = node.path("height").asInt(0);
+                    if (framePattern == null) {
+                        int sw = node.path("staticWidth").asInt(0);
+                        int sh = node.path("staticHeight").asInt(0);
+                        if (sw > 0 && sh > 0) { w = sw; h = sh; }
+                    }
                     if (w <= 0 || h <= 0) {
                         BufferedImage img = ImageIO.read(png.toFile());
                         if (img == null) {
@@ -106,10 +134,13 @@ public class EmojiRenderService {
                         w = img.getWidth();
                         h = img.getHeight();
                     }
-                    result.add(new RenderedEmoji(png, w, h, cue.start(), cue.end(),
-                        cue.centerX(), cue.centerY()));
+                    result.add(new RenderedEmoji(png, framePattern,
+                        framePattern == null ? 0 : frameCount, framePattern == null ? 0 : fps,
+                        w, h, cue.start(), cue.end(), cue.centerX(), cue.centerY()));
                 }
-                LogUtil.info("[EmojiRenderService] Rendered " + result.size() + " color emoji overlay PNG(s)");
+                long animatedCount = result.stream().filter(RenderedEmoji::animated).count();
+                LogUtil.info("[EmojiRenderService] Rendered " + result.size() + " color emoji overlay(s)"
+                    + (animatedCount > 0 ? " (" + animatedCount + " animated)" : ""));
                 return result;
             } finally {
                 if (p != null && p.isAlive()) p.destroyForcibly();
@@ -122,6 +153,10 @@ public class EmojiRenderService {
             LogUtil.error("[EmojiRenderService] Emoji render failed: " + e.getMessage(), e);
             return List.of();
         }
+    }
+
+    private static Path frameFile(Path pattern, int index) {
+        return Path.of(String.format(pattern.toString(), index));
     }
 
     private static JsonNode lastJson(String output) {

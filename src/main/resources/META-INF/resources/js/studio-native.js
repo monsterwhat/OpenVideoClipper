@@ -21,7 +21,9 @@
   var S = { boot: null, clip: null, cfg: null, tab: 'captions', video: null, panel: null, saveTimer: null, renderTimer: null, renderId: null, coach: null, jobPoll: null, saving: false, dirty: false,
     undoStack: [], redoStack: [], lastHistoryKey: '', lastHistoryAt: 0, searchMatches: [],
     templateMap: {}, previewGroupKey: '', previewWordEls: [], previewEmojiEl: null,
-    tracking: null, splitRaf: 0 };
+    tracking: null, splitRaf: 0,
+    boxEditMode: false, boxTarget: 'cam', drawBoxMode: false, boxDrag: null, boxRect: null,
+    tlDrag: null, selectedPiece: null, showKeys: false };
 
   function $(id) { return document.getElementById(id); }
   function esc(s) {
@@ -70,7 +72,7 @@
     var end = Number(clip.end) || Math.max(start + 5, Number((boot.job || {}).duration) || start + 10);
     return {
       aspect: '9:16', layout: 'auto', resolution: '1080p', transition: 'zoom', zoomStyle: 'smart', zoom: 100,
-      start: start, end: end,
+      zoomIntensity: 100, start: start, end: end,
       template: 'hustle', hi: tpl.hi, hi2: tpl.hi2, fg: '#ffffff', pos: 70, size: 100,
       upper: true, keywords: true, emojis: true,
       keywordList: Array.isArray(meta.keywords) ? meta.keywords.slice() : [],
@@ -89,9 +91,14 @@
 
   function applyEditConfig(cfg, ec) {
     if (!ec || typeof ec !== 'object') return cfg;
+    var cm = (ec.clipmint && typeof ec.clipmint === 'object') ? ec.clipmint : {};
+    function pick(a, b) { return a !== undefined && a !== null ? a : b; }
     function cp(src, dst) { if (src !== undefined && src !== null) cfg[dst] = src; }
-    cp(ec.aspect, 'aspect'); cp(ec.layout, 'layout'); cp(ec.transition, 'transition');
-    cp(ec.zoomStyle, 'zoomStyle'); if (ec.zoom != null) cfg.zoom = Number(ec.zoom);
+    cp(pick(ec.aspect, cm.aspect), 'aspect'); cp(pick(ec.layout, cm.layout), 'layout');
+    cp(pick(ec.transition, pick(cm.trans, cm.transition)), 'transition');
+    cp(pick(ec.zoomStyle, cm.zoomStyle), 'zoomStyle');
+    var zz = pick(ec.zoom, cm.zoom); if (zz != null) cfg.zoom = Number(zz);
+    var zi = pick(ec.zoomIntensity, cm.zoomIntensity); if (zi != null) cfg.zoomIntensity = clamp(Number(zi) || 100, 50, 200);
     if (ec.start != null && ec.start >= 0) cfg.start = Number(ec.start);
     if (ec.end != null && ec.end > 0) cfg.end = Number(ec.end);
     if (ec.upper != null) cfg.upper = !!ec.upper;
@@ -150,13 +157,22 @@
     if (ec.logoOpacity != null) cfg.logoOpacity = Number(ec.logoOpacity);
     if (ec.ctaOn != null) cfg.ctaOn = !!ec.ctaOn;
     if (ec.cta) cfg.cta = ec.cta;
-    if (ec.camPos) cfg.splitCamTop = ec.camPos !== 'bottom';
-    if (ec.camSplit != null) cfg.camSplitPct = Number(ec.camSplit);
-    if (ec.camBox) cfg.camBox = ec.camBox;
-    if (ec.gameBox) cfg.gameBox = ec.gameBox;
+    var camPos = pick(ec.camPos, cm.camPos);
+    if (camPos) cfg.splitCamTop = camPos !== 'bottom';
+    var camSplit = pick(ec.camSplit, cm.camSplit);
+    if (camSplit != null) cfg.camSplitPct = clamp(Number(camSplit) || 50, 20, 80);
+    var cbox = pick(ec.camBox, cm.camBox);
+    if (cbox) cfg.camBox = { x: Number(cbox.x) || 0, y: Number(cbox.y) || 0, w: Number(cbox.w) || 0.5, h: Number(cbox.h) || 0.5 };
+    var gbox = pick(ec.gameBox, cm.gameBox);
+    if (gbox) cfg.gameBox = { x: Number(gbox.x) || 0, y: Number(gbox.y) || 0, w: Number(gbox.w) || 0.5, h: Number(gbox.h) || 0.5 };
     if (Array.isArray(ec.pieces)) {
       cfg.pieces = ec.pieces.filter(function (p) { return p && p.end > p.start; }).map(function (p) {
         return { start: Number(p.start), end: Number(p.end), speed: Number(p.speed) || 1, volume: p.volume == null ? 1 : Number(p.volume) };
+      });
+    } else if (Array.isArray(cm.segs)) {
+      cfg.pieces = cm.segs.filter(function (g) { return g && g.b > g.a; }).map(function (g) {
+        return { start: Number(g.a), end: Number(g.b), speed: Number(g.speed) || 1,
+          volume: g.vol == null ? (g.volume == null ? 1 : Number(g.volume)) : Number(g.vol) / 100 };
       });
     }
     if (Array.isArray(ec.overlays)) cfg.overlays = ec.overlays.map(function (o) { return Object.assign({ start: 0, end: 5, xPct: 50, yPct: 20, sizePct: 5, color: '#ffffff', type: 'text', text: '' }, o); });
@@ -167,7 +183,7 @@
     var c = S.cfg;
     return {
       aspect: c.aspect, layout: c.layout, resolution: c.resolution, transition: c.transition,
-      zoomStyle: c.zoomStyle, zoom: Number(c.zoom),
+      zoomStyle: c.zoomStyle, zoom: Number(c.zoom), zoomIntensity: Number(c.zoomIntensity) || 100,
       start: Number(c.start), end: Number(c.end),
       template: c.template, hookText: c.hookText, hook: !!c.hook, progressBar: !!c.progressBar,
       cutPauses: !!c.cutPauses, filler: !!c.filler, sfxLevel: c.sfxLevel,
@@ -270,6 +286,7 @@
       S.cfg = applyEditConfig(defaultCfg(S.clip, S.boot), parsed);
       S.lastHistoryKey = ''; S.lastHistoryAt = 0;
       renderPanel();
+      renderTimelineStrip();
       scheduleSave();
       onVideoTime();
       updateHistoryButtons();
@@ -369,6 +386,13 @@
           '<div class="ns-preview-wrap" id="ns-preview-wrap">' +
             '<video id="ns-video" controls playsinline preload="metadata" src="/job/' + jobId + '/video"></video>' +
             '<canvas id="ns-split-canvas" class="ns-split-canvas"></canvas>' +
+            '<canvas id="ns-box-canvas" class="ns-box-canvas"></canvas>' +
+            '<div class="ns-box-bar" id="ns-box-bar" style="display:none;">' +
+              '<button class="button is-small" type="button" data-box-action="done">Done</button>' +
+              '<button class="button is-small" type="button" data-box-action="target" data-value="cam">Cam</button>' +
+              '<button class="button is-small" type="button" data-box-action="target" data-value="game">Game</button>' +
+              '<button class="button is-small" type="button" data-box-action="draw" id="ns-box-draw-btn">Draw new box</button>' +
+            '</div>' +
             '<button id="ns-split-play" class="ns-split-play" type="button" title="Play/Pause">&#9654;</button>' +
             '<div class="ns-hook-overlay" id="ns-hook-overlay" style="display:none;"></div>' +
             '<div class="ns-logo-overlay" id="ns-logo-overlay" style="display:none;"></div>' +
@@ -377,20 +401,35 @@
             '<div class="ns-progress-overlay"><div id="ns-progress-fill"></div></div>' +
             '<div class="ns-overlay-layer" id="ns-overlay-layer"></div>' +
           '</div>' +
+          '<div class="ns-timeline" id="ns-timeline" title="Drag playhead to scrub; drag piece edges to trim"></div>' +
           '<div class="ns-preview-meta"><span id="ns-time-label">0:00</span> / <span>' + fmtTime(S.clip ? S.clip.end : job.duration) + '</span>' +
           '<span class="has-text-grey"> · preview uses the clip start/end and template; native render applies full filters</span>' +
-          '<span class="has-text-grey"> · Space play/pause · S split · Ctrl+Z undo · Ctrl+Shift+Z redo</span></div>' +
+          '<span class="has-text-grey"> · Space play/pause · J/K/L · S split · I/O trim · Ctrl+Z undo · ? keys</span></div>' +
         '</div>' +
         '<div class="ns-editor-col">' +
           '<div class="buttons ns-tabs" id="ns-tabs">' + tabs + '</div>' +
           '<div class="box ns-panel" id="ns-panel"></div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="ns-keys-overlay" id="ns-keys-overlay" hidden>' +
+        '<div class="ns-keys-card box">' +
+          '<h3 class="title is-6">Keyboard shortcuts</h3>' +
+          '<ul class="is-size-7">' +
+            '<li><kbd>Space</kbd> play/pause &nbsp; <kbd>K</kbd> stop &nbsp; <kbd>J</kbd>/<kbd>L</kbd> -/+2s</li>' +
+            '<li><kbd>&larr;</kbd>/<kbd>&rarr;</kbd> step 1 frame &nbsp; <kbd>S</kbd> split piece at playhead</li>' +
+            '<li><kbd>I</kbd> set clip start &nbsp; <kbd>O</kbd> set clip end &nbsp; <kbd>E</kbd> render</li>' +
+            '<li><kbd>Delete</kbd>/<kbd>Backspace</kbd> remove selected piece</li>' +
+            '<li><kbd>Ctrl</kbd>+<kbd>Z</kbd> undo &nbsp; <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> redo</li>' +
+            '<li><kbd>?</kbd> toggle this help &nbsp; <kbd>Esc</kbd> close</li>' +
+          '</ul>' +
+          '<div class="buttons are-small mt-3"><button class="button is-small" type="button" id="ns-keys-close">Close</button></div>' +
         '</div>' +
       '</div>';
 
     S.video = $('ns-video');
     S.panel = $('ns-panel');
     S.video.addEventListener('timeupdate', onVideoTime);
-    S.video.addEventListener('loadedmetadata', function () { onVideoTime(); });
+    S.video.addEventListener('loadedmetadata', function () { onVideoTime(); renderTimelineStrip(); });
     S.video.addEventListener('play', function () { updateSplitPlayLabel(); startSplitLoop(); });
     S.video.addEventListener('pause', updateSplitPlayLabel);
     S.video.addEventListener('ended', updateSplitPlayLabel);
@@ -398,6 +437,19 @@
     if (splitCanvasEl) splitCanvasEl.addEventListener('click', togglePreviewPlay);
     var splitPlayEl = $('ns-split-play');
     if (splitPlayEl) splitPlayEl.addEventListener('click', function (ev) { ev.stopPropagation(); togglePreviewPlay(); });
+    var boxCanvasEl = $('ns-box-canvas');
+    if (boxCanvasEl) bindBoxEditorEvents(boxCanvasEl);
+    var boxBarEl = $('ns-box-bar');
+    if (boxBarEl) boxBarEl.addEventListener('click', function (ev) {
+      var b = ev.target.closest('[data-box-action]');
+      if (!b) return;
+      ev.stopPropagation();
+      handleBoxAction(b.dataset.boxAction, b.dataset.value);
+    });
+    var tlEl = $('ns-timeline');
+    if (tlEl) bindTimelineEvents(tlEl);
+    var keysClose = $('ns-keys-close');
+    if (keysClose) keysClose.addEventListener('click', function () { S.showKeys = false; var el = $('ns-keys-overlay'); if (el) el.hidden = true; });
     $('ns-tabs').addEventListener('click', function (ev) {
       var b = ev.target.closest('button[data-tab]');
       if (!b) return;
@@ -441,7 +493,9 @@
     }
     S.undoStack = []; S.redoStack = []; S.lastHistoryKey = ''; S.lastHistoryAt = 0; S.searchMatches = [];
     S.previewGroupKey = ''; S.previewWordEls = []; S.previewEmojiEl = null; S.previewWordData = [];
+    S.selectedPiece = null;
     renderPanel();
+    renderTimelineStrip();
     onVideoTime();
     updateHistoryButtons();
   }
@@ -783,11 +837,23 @@
       video.style.transform = ''; video.style.transformOrigin = '';
       video.style.objectPosition = '';
       video.style.objectFit = 'cover';
-      drawSplitPreview(c);
+      if (S.boxEditMode) {
+        var splitCanvas = $('ns-split-canvas');
+        if (splitCanvas) splitCanvas.style.display = 'none';
+        drawBoxEditor(c);
+      } else {
+        var boxCanvas = $('ns-box-canvas');
+        if (boxCanvas) boxCanvas.style.display = 'none';
+        drawSplitPreview(c);
+      }
+      updateBoxEditorUi();
       return;
     }
     var canvas = $('ns-split-canvas');
     if (canvas) canvas.style.display = 'none';
+    var boxCanvas2 = $('ns-box-canvas');
+    if (boxCanvas2) boxCanvas2.style.display = 'none';
+    updateBoxEditorUi();
     if (c.layout === 'fit') {
       video.style.position = ''; video.style.left = ''; video.style.top = '';
       video.style.width = '100%'; video.style.height = '100%';
@@ -825,7 +891,7 @@
   function updateSplitPlayLabel() {
     var btn = $('ns-split-play');
     if (!btn) return;
-    btn.style.display = S.cfg && S.cfg.layout === 'split' ? 'flex' : 'none';
+    btn.style.display = S.cfg && S.cfg.layout === 'split' && !S.boxEditMode ? 'flex' : 'none';
     var playing = S.video && !S.video.paused && !S.video.ended;
     btn.innerHTML = playing ? '&#10074;&#10074;' : '&#9654;';
     btn.title = playing ? 'Pause' : 'Play';
@@ -851,9 +917,413 @@
       S.splitRaf = 0;
       if (!S.cfg || !S.video || S.video.paused || S.video.ended) return;
       applyPreviewReframe(S.cfg, S.video.currentTime);
+      updateTimelinePlayhead();
       S.splitRaf = requestAnimationFrame(tick);
     };
     S.splitRaf = requestAnimationFrame(tick);
+  }
+
+  // ─── Direct split-box manipulation (preview canvas) ─────
+
+  function boxCornerPoints(x, y, w, h) {
+    return [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
+  }
+
+  function materializeBox(which) {
+    var c = S.cfg;
+    if (!c) return null;
+    if (!c[which]) {
+      var b = splitBoxesFor(c);
+      var src = which === 'camBox' ? b.cam : b.game;
+      c[which] = { x: Number(src.x) || 0, y: Number(src.y) || 0,
+        w: Number(src.w) || 0.5, h: Number(src.h) || 0.5 };
+    }
+    return c[which];
+  }
+
+  function updateBoxEditorUi() {
+    var on = !!(S.cfg && S.cfg.layout === 'split' && S.boxEditMode);
+    var bar = $('ns-box-bar');
+    if (bar) {
+      bar.style.display = on ? 'flex' : 'none';
+      Array.prototype.forEach.call(bar.querySelectorAll('[data-box-action="target"]'), function (b) {
+        b.classList.toggle('is-info', b.dataset.value === S.boxTarget);
+        b.classList.toggle('is-light', b.dataset.value !== S.boxTarget);
+      });
+      var drawBtn = $('ns-box-draw-btn');
+      if (drawBtn) {
+        drawBtn.textContent = S.drawBoxMode ? 'Drawing...' : 'Draw new box';
+        drawBtn.classList.toggle('is-info', S.drawBoxMode);
+        drawBtn.classList.toggle('is-light', !S.drawBoxMode);
+      }
+    }
+  }
+
+  function drawBoxEditor(c) {
+    var canvas = $('ns-box-canvas'), wrap = $('ns-preview-wrap'), video = S.video;
+    if (!canvas || !wrap || !video) return;
+    if (!(c && c.layout === 'split' && S.boxEditMode && video.videoWidth && video.videoHeight)) {
+      canvas.style.display = 'none';
+      return;
+    }
+    canvas.style.display = 'block';
+    var w = Math.max(2, Math.round(wrap.clientWidth || 360));
+    var h = Math.max(2, Math.round(wrap.clientHeight || 640));
+    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+    var ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, w, h);
+    var vw = video.videoWidth, vh = video.videoHeight;
+    var scale = Math.min(w / vw, h / vh);
+    var dw = vw * scale, dh = vh * scale;
+    var ox = (w - dw) / 2, oy = (h - dh) / 2;
+    S.boxRect = { ox: ox, oy: oy, dw: dw, dh: dh, w: w, h: h };
+    try { ctx.drawImage(video, 0, 0, vw, vh, ox, oy, dw, dh); } catch (e) { /* video not ready */ }
+    ctx.fillStyle = 'rgba(0,0,0,0.35)';
+    ctx.fillRect(0, 0, w, h);
+    var boxes = splitBoxesFor(c);
+    ['cam', 'game'].forEach(function (kind) {
+      var box = kind === 'cam' ? (c.camBox || boxes.cam) : (c.gameBox || boxes.game);
+      if (!box) return;
+      var bx = ox + clamp(Number(box.x) || 0, 0, 1) * dw;
+      var by = oy + clamp(Number(box.y) || 0, 0, 1) * dh;
+      var bw = Math.max(2, (Number(box.w) || 0.05) * dw);
+      var bh = Math.max(2, (Number(box.h) || 0.05) * dh);
+      var selected = S.boxTarget === kind;
+      var color = kind === 'cam' ? '#ffd600' : '#3aa0ff';
+      ctx.fillStyle = kind === 'cam'
+        ? (selected ? 'rgba(255,214,0,0.20)' : 'rgba(255,214,0,0.10)')
+        : (selected ? 'rgba(58,160,255,0.20)' : 'rgba(58,160,255,0.10)');
+      ctx.fillRect(bx, by, bw, bh);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = selected ? 3 : 2;
+      if (!selected) ctx.setLineDash([6, 4]);
+      ctx.strokeRect(bx, by, bw, bh);
+      ctx.setLineDash([]);
+      ctx.fillStyle = color;
+      ctx.font = 'bold 12px sans-serif';
+      ctx.fillText(kind === 'cam' ? 'CAM' : 'GAME', bx + 5, Math.max(14, by + 16));
+      if (selected && !S.drawBoxMode) {
+        var pts = boxCornerPoints(bx, by, bw, bh);
+        ctx.fillStyle = '#ffffff';
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 2;
+        pts.forEach(function (p) {
+          ctx.fillRect(p[0] - 7, p[1] - 7, 14, 14);
+          ctx.strokeRect(p[0] - 7, p[1] - 7, 14, 14);
+        });
+      }
+    });
+    if (S.drawBoxMode) {
+      var msg = 'Drag to draw ' + (S.boxTarget === 'cam' ? 'FACE CAM' : 'GAMEPLAY') + ' box';
+      ctx.fillStyle = 'rgba(0,0,0,0.7)';
+      ctx.fillRect(8, 8, Math.min(w - 16, 220), 26);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 12px sans-serif';
+      ctx.fillText(msg, 14, 26);
+    }
+  }
+
+  function canvasPointNorm(ev, canvas) {
+    var rect = canvas.getBoundingClientRect();
+    var cx = (ev.clientX - rect.left) * (canvas.width / Math.max(1, rect.width));
+    var cy = (ev.clientY - rect.top) * (canvas.height / Math.max(1, rect.height));
+    var br = S.boxRect || { ox: 0, oy: 0, dw: canvas.width, dh: canvas.height };
+    return {
+      nx: clamp((cx - br.ox) / Math.max(1, br.dw), 0, 1),
+      ny: clamp((cy - br.oy) / Math.max(1, br.dh), 0, 1),
+      cx: cx, cy: cy
+    };
+  }
+
+  function syncBoxInputs() {
+    if (!S.cfg || !S.panel) return;
+    ['cam', 'game'].forEach(function (kind) {
+      var box = kind === 'cam' ? S.cfg.camBox : S.cfg.gameBox;
+      ['x', 'y', 'w', 'h'].forEach(function (k) {
+        var inp = S.panel.querySelector('[data-box="' + kind + '"][data-key="' + k + '"]');
+        if (inp && box) inp.value = Number(box[k]).toFixed(3).replace(/0+$/, '').replace(/\.$/, '');
+      });
+    });
+  }
+
+  function bindBoxEditorEvents(canvas) {
+    canvas.addEventListener('pointerdown', function (ev) {
+      if (!S.cfg || !S.boxEditMode || S.cfg.layout !== 'split') return;
+      ev.preventDefault();
+      var c = S.cfg;
+      var pt = canvasPointNorm(ev, canvas);
+      var br = S.boxRect;
+      if (!br) return;
+      var target = S.boxTarget;
+      var boxes = splitBoxesFor(c);
+      if (S.drawBoxMode) {
+        var drawWhich = target === 'cam' ? 'camBox' : 'gameBox';
+        recordHistory('boxdraw');
+        c[drawWhich] = { x: pt.nx, y: pt.ny, w: 0.05, h: 0.05 };
+        S.boxDrag = { mode: 'draw', target: target, startNx: pt.nx, startNy: pt.ny };
+        try { canvas.setPointerCapture(ev.pointerId); } catch (e) { /* ignore */ }
+        syncBoxInputs();
+        drawBoxEditor(c);
+        return;
+      }
+      var selBox = target === 'cam' ? (c.camBox || boxes.cam) : (c.gameBox || boxes.game);
+      if (selBox) {
+        var bx = br.ox + selBox.x * br.dw, by = br.oy + selBox.y * br.dh;
+        var bw = selBox.w * br.dw, bh = selBox.h * br.dh;
+        var pts = boxCornerPoints(bx, by, bw, bh);
+        for (var i = 0; i < pts.length; i++) {
+          if (Math.hypot(pt.cx - pts[i][0], pt.cy - pts[i][1]) <= 18) {
+            var which = target === 'cam' ? 'camBox' : 'gameBox';
+            var box0 = materializeBox(which);
+            recordHistory('boxhandle');
+            S.boxDrag = { mode: 'resize', target: target, corner: i,
+              startBox: { x: box0.x, y: box0.y, w: box0.w, h: box0.h } };
+            try { canvas.setPointerCapture(ev.pointerId); } catch (e) { /* ignore */ }
+            drawBoxEditor(c);
+            return;
+          }
+        }
+      }
+      var targets = [target, target === 'cam' ? 'game' : 'cam'];
+      for (var ti = 0; ti < targets.length; ti++) {
+        var tk = targets[ti];
+        var b = tk === 'cam' ? (c.camBox || boxes.cam) : (c.gameBox || boxes.game);
+        if (!b) continue;
+        if (pt.nx >= b.x && pt.nx <= b.x + b.w && pt.ny >= b.y && pt.ny <= b.y + b.h) {
+          S.boxTarget = tk;
+          var which2 = tk === 'cam' ? 'camBox' : 'gameBox';
+          var box2 = materializeBox(which2);
+          recordHistory('boxmove');
+          S.boxDrag = { mode: 'move', target: tk,
+            startBox: { x: box2.x, y: box2.y, w: box2.w, h: box2.h },
+            startNx: pt.nx, startNy: pt.ny };
+          try { canvas.setPointerCapture(ev.pointerId); } catch (e) { /* ignore */ }
+          updateBoxEditorUi();
+          drawBoxEditor(c);
+          return;
+        }
+      }
+    });
+    canvas.addEventListener('pointermove', function (ev) {
+      if (!S.boxDrag || !S.cfg) return;
+      ev.preventDefault();
+      var pt = canvasPointNorm(ev, canvas);
+      var d = S.boxDrag;
+      var which = d.target === 'cam' ? 'camBox' : 'gameBox';
+      var box = S.cfg[which] || { x: 0, y: 0, w: 0.2, h: 0.2 };
+      if (d.mode === 'move') {
+        box.x = clamp(d.startBox.x + (pt.nx - d.startNx), 0, 1 - d.startBox.w);
+        box.y = clamp(d.startBox.y + (pt.ny - d.startNy), 0, 1 - d.startBox.h);
+        box.w = d.startBox.w;
+        box.h = d.startBox.h;
+      } else if (d.mode === 'draw') {
+        box.x = Math.min(d.startNx, pt.nx);
+        box.y = Math.min(d.startNy, pt.ny);
+        box.w = Math.max(0.05, Math.abs(pt.nx - d.startNx));
+        box.h = Math.max(0.05, Math.abs(pt.ny - d.startNy));
+        if (box.x + box.w > 1) box.x = 1 - box.w;
+        if (box.y + box.h > 1) box.y = 1 - box.h;
+      } else if (d.mode === 'resize') {
+        var sb = d.startBox;
+        var left = (d.corner === 0 || d.corner === 3);
+        var top = (d.corner === 0 || d.corner === 1);
+        var anchorX = left ? sb.x + sb.w : sb.x;
+        var anchorY = top ? sb.y + sb.h : sb.y;
+        var x1 = left ? pt.nx : anchorX, x2 = left ? anchorX : pt.nx;
+        var y1 = top ? pt.ny : anchorY, y2 = top ? anchorY : pt.ny;
+        var nx = clamp(Math.min(x1, x2), 0, 1), ny = clamp(Math.min(y1, y2), 0, 1);
+        var nw = clamp(Math.abs(x2 - x1), 0.05, 1 - nx);
+        var nh = clamp(Math.abs(y2 - y1), 0.05, 1 - ny);
+        box.x = nx; box.y = ny; box.w = nw; box.h = nh;
+      }
+      S.cfg[which] = box;
+      syncBoxInputs();
+      drawBoxEditor(S.cfg);
+    });
+    function endDrag(ev) {
+      if (!S.boxDrag) return;
+      S.boxDrag = null;
+      try { canvas.releasePointerCapture(ev.pointerId); } catch (e) { /* ignore */ }
+      renderPanel();
+      scheduleSave();
+      onVideoTime();
+    }
+    canvas.addEventListener('pointerup', endDrag);
+    canvas.addEventListener('pointercancel', endDrag);
+  }
+
+  function handleBoxAction(action, value) {
+    var c = S.cfg;
+    if (!c) return;
+    if (action === 'done') {
+      S.boxEditMode = false; S.drawBoxMode = false;
+      renderPanel(); scheduleSave(); onVideoTime(); return;
+    }
+    if (action === 'target') {
+      S.boxTarget = value === 'game' ? 'game' : 'cam';
+      renderPanel(); drawBoxEditor(c); updateBoxEditorUi(); return;
+    }
+    if (action === 'draw') {
+      S.drawBoxMode = !S.drawBoxMode;
+      if (S.drawBoxMode && !S.boxEditMode) S.boxEditMode = true;
+      renderPanel(); onVideoTime(); return;
+    }
+  }
+
+  // ─── Timeline strip: piece trim handles + playhead scrub ───
+
+  function ensurePieces() {
+    var c = S.cfg;
+    if (!c) return [];
+    if (!c.pieces || !c.pieces.length) {
+      c.pieces = effectivePieces().map(function (p) {
+        return { start: Number(p.start), end: Number(p.end),
+          speed: Number(p.speed) || 1, volume: p.volume == null ? 1 : Number(p.volume) };
+      });
+    }
+    return c.pieces;
+  }
+
+  function timelineDuration() {
+    var d = Number((S.boot && S.boot.job && S.boot.job.duration) || 0);
+    if (S.video && isFinite(S.video.duration) && S.video.duration > 0) d = Math.max(d, S.video.duration);
+    if (S.cfg) d = Math.max(d, Number(S.cfg.end) || 0);
+    return Math.max(1, d || 1);
+  }
+
+  function syncClipBoundsFromPieces(c) {
+    if (!c || !c.pieces || !c.pieces.length) return;
+    var min = Infinity, max = 0;
+    c.pieces.forEach(function (p) { min = Math.min(min, p.start); max = Math.max(max, p.end); });
+    if (isFinite(min)) c.start = min;
+    if (isFinite(max)) c.end = max;
+  }
+
+  function renderTimelineStrip() {
+    var el = $('ns-timeline');
+    if (!el || !S.cfg) return;
+    var c = S.cfg;
+    var dur = timelineDuration();
+    var raw = (c.pieces && c.pieces.length) ? c.pieces : effectivePieces();
+    var items = raw.map(function (p, idx) { return { p: p, idx: idx }; })
+      .sort(function (a, b) { return a.p.start - b.p.start; });
+    var blocks = items.map(function (it) {
+      var p = it.p;
+      var left = clamp(p.start / dur, 0, 1) * 100;
+      var width = Math.max(0.6, clamp((p.end - p.start) / dur, 0, 1) * 100);
+      var sel = S.selectedPiece === it.idx ? ' is-selected' : '';
+      return '<div class="ns-tl-block' + sel + '" data-piece-index="' + it.idx + '" style="left:' + left.toFixed(3)
+        + '%;width:' + width.toFixed(3) + '%" title="' + esc(fmtTime(p.start) + '–' + fmtTime(p.end)) + '">' +
+        '<span class="ns-tl-handle left" data-trim="start" data-index="' + it.idx + '" title="Drag to trim start"></span>' +
+        '<span class="ns-tl-label">' + esc(Number(p.speed || 1).toFixed(2)) + 'x</span>' +
+        '<span class="ns-tl-handle right" data-trim="end" data-index="' + it.idx + '" title="Drag to trim end"></span>' +
+        '</div>';
+    }).join('');
+    var ticks = [0, 0.25, 0.5, 0.75, 1].map(function (f) {
+      return '<span class="ns-tl-tick" style="left:' + (f * 100) + '%">' + fmtTime(f * dur) + '</span>';
+    }).join('');
+    el.innerHTML = ticks + '<div class="ns-tl-blocks">' + blocks + '</div>' +
+      '<div class="ns-tl-playhead" id="ns-tl-playhead"></div>';
+    updateTimelinePlayhead();
+  }
+
+  function updateTimelinePlayhead() {
+    var ph = $('ns-tl-playhead');
+    if (!ph || !S.cfg || !S.video) return;
+    var dur = timelineDuration();
+    var t = Number(S.video.currentTime) || 0;
+    ph.style.left = (clamp(t / dur, 0, 1) * 100).toFixed(3) + '%';
+  }
+
+  function seekTimeline(clientX) {
+    var tl = $('ns-timeline');
+    if (!tl || !S.video) return;
+    var rect = tl.getBoundingClientRect();
+    var dur = timelineDuration();
+    var ratio = clamp((clientX - rect.left) / Math.max(1, rect.width), 0, 1);
+    var t = ratio * dur;
+    if (S.video.duration && isFinite(S.video.duration)) t = Math.min(t, S.video.duration);
+    try { S.video.currentTime = Math.max(0, t); } catch (e) { /* ignore */ }
+    updateTimelinePlayhead();
+    onVideoTime();
+  }
+
+  function bindTimelineEvents(tl) {
+    tl.addEventListener('pointerdown', function (ev) {
+      if (!S.cfg) return;
+      var handle = ev.target.closest('[data-trim]');
+      var block = ev.target.closest('.ns-tl-block[data-piece-index]');
+      if (handle) {
+        ev.preventDefault();
+        ensurePieces();
+        var idx = Number(handle.dataset.index);
+        var p = S.cfg.pieces[idx];
+        if (!p) return;
+        recordHistory('tltrim');
+        var rect = tl.getBoundingClientRect();
+        S.selectedPiece = idx;
+        S.tlDrag = { type: 'trim', edge: handle.dataset.trim, index: idx,
+          startX: ev.clientX, width: Math.max(1, rect.width),
+          orig: { start: p.start, end: p.end } };
+        try { tl.setPointerCapture(ev.pointerId); } catch (e) { /* ignore */ }
+        Array.prototype.forEach.call(tl.querySelectorAll('.ns-tl-block'), function (b) {
+          b.classList.toggle('is-selected', Number(b.dataset.pieceIndex) === idx);
+        });
+        ev.stopPropagation();
+        return;
+      }
+      if (block) {
+        S.selectedPiece = Number(block.dataset.pieceIndex);
+        Array.prototype.forEach.call(tl.querySelectorAll('.ns-tl-block'), function (b) {
+          b.classList.toggle('is-selected', Number(b.dataset.pieceIndex) === S.selectedPiece);
+        });
+      }
+      ev.preventDefault();
+      var rect2 = tl.getBoundingClientRect();
+      S.tlDrag = { type: 'scrub', width: Math.max(1, rect2.width), left: rect2.left };
+      try { tl.setPointerCapture(ev.pointerId); } catch (e) { /* ignore */ }
+      seekTimeline(ev.clientX);
+    });
+    tl.addEventListener('pointermove', function (ev) {
+      if (!S.tlDrag || !S.cfg) return;
+      ev.preventDefault();
+      if (S.tlDrag.type === 'scrub') { seekTimeline(ev.clientX); return; }
+      if (S.tlDrag.type === 'trim') {
+        var c = S.cfg;
+        var p = c.pieces[S.tlDrag.index];
+        if (!p) return;
+        var dur = timelineDuration();
+        var delta = (ev.clientX - S.tlDrag.startX) / S.tlDrag.width * dur;
+        if (S.tlDrag.edge === 'start') {
+          p.start = clamp(S.tlDrag.orig.start + delta, 0, p.end - 0.25);
+        } else {
+          p.end = clamp(S.tlDrag.orig.end + delta, p.start + 0.25, dur);
+        }
+        var blockEl = tl.querySelector('.ns-tl-block[data-piece-index="' + S.tlDrag.index + '"]');
+        if (blockEl) {
+          blockEl.style.left = (clamp(p.start / dur, 0, 1) * 100).toFixed(3) + '%';
+          blockEl.style.width = (Math.max(0.6, clamp((p.end - p.start) / dur, 0, 1) * 100)).toFixed(3) + '%';
+          blockEl.title = fmtTime(p.start) + '–' + fmtTime(p.end);
+        }
+      }
+    });
+    function finish(ev) {
+      if (!S.tlDrag) return;
+      var d = S.tlDrag;
+      S.tlDrag = null;
+      try { tl.releasePointerCapture(ev.pointerId); } catch (e) { /* ignore */ }
+      if (d.type === 'trim') {
+        syncClipBoundsFromPieces(S.cfg);
+        renderPanel();
+        renderTimelineStrip();
+        scheduleSave();
+        onVideoTime();
+      }
+    }
+    tl.addEventListener('pointerup', finish);
+    tl.addEventListener('pointercancel', finish);
   }
 
   function onVideoTime() {
@@ -866,6 +1336,7 @@
     var total = Math.max(0.1, totalOutDur());
     var label = $('ns-time-label');
     if (label) label.textContent = fmtTime(Math.max(0, outT)) + ' (src ' + fmtTime(vt) + ')';
+    updateTimelinePlayhead();
 
     // progress bar
     var wrapEl = $('ns-preview-wrap');
@@ -1084,9 +1555,16 @@
         '<h3 class="title is-6 mt-4">Edit caption words</h3><p class="help mb-1">Edit any word inline (applies to preview and native render).</p><div style="max-height:160px;overflow:auto;">' + (wordRows || '<span class="has-text-grey is-size-7">No transcript words in this clip.</span>') + '</div>' +
         '<div class="field mt-3"><label class="label is-small">Fix a word everywhere</label><div class="field has-addons"><div class="control"><input class="input is-small" id="ns-fix-find" placeholder="Find word"></div><div class="control"><input class="input is-small" id="ns-fix-replace" placeholder="Replace with"></div><div class="control"><button class="button is-small is-light" data-action="fix-all-words">Fix all</button></div></div></div>';
     } else if (S.tab === 'layout') {
-      var pieceRows = (c.pieces && c.pieces.length ? c.pieces : [{ start: c.start, end: c.end, speed: 1, volume: 1 }]).map(function (p, i) {
-        return '<tr><td>' + fmtTime(p.start) + '</td><td>' + fmtTime(p.end) + '</td><td>' + Number(p.speed).toFixed(2) + 'x</td><td>' + Math.round((p.volume == null ? 1 : p.volume) * 100) + '%</td><td><button class="button is-small is-danger is-light" data-action="remove-piece" data-index="' + i + '">Remove</button></td></tr>';
+      var pieceList = (c.pieces && c.pieces.length ? c.pieces : [{ start: c.start, end: c.end, speed: 1, volume: 1 }]);
+      var pieceRows = pieceList.map(function (p, i) {
+        var volPct = Math.round((p.volume == null ? 1 : p.volume) * 100);
+        return '<tr><td><input class="input is-small" style="width:72px" type="number" step="0.1" data-piece-field="start" data-index="' + i + '" value="' + esc(Number(p.start).toFixed(2)) + '"></td>' +
+          '<td><input class="input is-small" style="width:72px" type="number" step="0.1" data-piece-field="end" data-index="' + i + '" value="' + esc(Number(p.end).toFixed(2)) + '"></td>' +
+          '<td><input class="input is-small" style="width:62px" type="number" step="0.05" min="0.5" max="3" data-piece-field="speed" data-index="' + i + '" value="' + esc(Number(p.speed).toFixed(2)) + '"></td>' +
+          '<td><input class="input is-small" style="width:64px" type="number" step="5" min="0" max="200" data-piece-field="volume" data-index="' + i + '" value="' + esc(volPct) + '"></td>' +
+          '<td><button class="button is-small is-danger is-light" data-action="remove-piece" data-index="' + i + '">Remove</button></td></tr>';
       }).join('');
+      var boxEditing = S.boxEditMode && c.layout === 'split';
       html =
         '<div class="columns is-variable is-2"><div class="column"><label class="label is-small">Aspect</label><div class="select is-small is-fullwidth"><select data-bind="aspect">' +
         option('9:16', '9:16 vertical', c.aspect) + option('1:1', '1:1 square', c.aspect) + option('16:9', '16:9 horizontal', c.aspect) + '</select></div></div>' +
@@ -1096,6 +1574,7 @@
         ['zoom', 'flash', 'whip', 'glitch', 'dip', 'none'].map(function (x) { return option(x, x, c.transition); }).join('') + '</select></div></div>' +
         '<div class="column"><label class="label is-small">Zoom style</label><div class="select is-small is-fullwidth"><select data-bind="zoomStyle">' +
         ['smart', 'punch', 'off'].map(function (x) { return option(x, x, c.zoomStyle); }).join('') + '</select></div></div></div>' +
+        rangeRow('Smart zoom intensity %', 'zoomIntensity', 50, 200, 5, Number(c.zoomIntensity) || 100, '%') +
         rangeRow('Manual zoom %', 'zoom', 100, 200, 5, c.zoom, '%') +
         '<h4 class="title is-6 mt-3">Split-screen / gaming layout</h4>' +
         '<div class="buttons are-small mb-2">' +
@@ -1104,13 +1583,20 @@
         '<div class="columns is-variable is-2"><div class="column"><label class="label is-small">Facecam position</label><div class="select is-small is-fullwidth"><select data-bind="camTop">' +
         option('top', 'Facecam top (gameplay down)', c.splitCamTop ? 'top' : 'bottom') + option('bottom', 'Facecam bottom (gameplay up)', c.splitCamTop ? 'top' : 'bottom') + '</select></div></div>' +
         '<div class="column"><label class="label is-small">Top panel % (manual)</label><input class="input is-small" type="number" data-bind="camSplitPct" value="' + esc(c.camSplitPct) + '" min="30" max="80"></div></div>' +
+        '<div class="buttons are-small mb-2">' +
+        '<button class="button is-small ' + (boxEditing ? 'is-info' : 'is-info is-light') + '" data-action="toggle-box-edit" id="ns-box-edit-toggle">' + (boxEditing ? 'Finish box editing' : 'Edit boxes on preview') + '</button>' +
+        '<button class="button is-small ' + (S.boxTarget === 'cam' ? 'is-info' : 'is-light') + '" data-action="box-target" data-value="cam">Facecam box</button>' +
+        '<button class="button is-small ' + (S.boxTarget === 'game' ? 'is-info' : 'is-light') + '" data-action="box-target" data-value="game">Gameplay box</button>' +
+        '<button class="button is-small ' + (S.drawBoxMode ? 'is-info' : 'is-light') + '" data-action="toggle-draw-box" id="ns-draw-box-toggle">' + (S.drawBoxMode ? 'Draw mode: on' : 'Draw mode: off') + '</button>' +
+        '</div>' +
+        '<p class="help">Split-box direct manipulation: click <strong>Edit boxes on preview</strong>, then drag boxes to move, drag a corner handle to resize, or turn on <strong>Draw mode</strong> and drag anywhere on the preview to draw the selected box (mouse or touch). Boxes also follow the numeric fields below and the wrapped editor.</p>' +
         '<div class="field"><label class="label is-small">Facecam box (normalized x, y, w, h — leave empty for auto/tracked)</label>' +
         '<div class="columns is-variable is-1 is-mobile is-multiline">' +
-        ['x', 'y', 'w', 'h'].map(function (k) { return '<div class="column is-3"><input class="input is-small" type="number" step="0.01" min="0" max="1" data-box="cam" data-key="' + k + '" placeholder="' + k + '" value="' + esc(c.camBox && c.camBox[k] != null ? c.camBox[k] : '') + '"></div>'; }).join('') +
+        ['x', 'y', 'w', 'h'].map(function (k) { return '<div class="column is-3"><input class="input is-small" type="number" step="0.01" min="0" max="1" data-box="cam" data-key="' + k + '" placeholder="' + k + '" value="' + esc(c.camBox && c.camBox[k] != null ? Number(c.camBox[k]).toFixed(3) : '') + '"></div>'; }).join('') +
         '</div></div>' +
         '<div class="field"><label class="label is-small">Gameplay box (normalized x, y, w, h — leave empty for auto)</label>' +
         '<div class="columns is-variable is-1 is-mobile is-multiline">' +
-        ['x', 'y', 'w', 'h'].map(function (k) { return '<div class="column is-3"><input class="input is-small" type="number" step="0.01" min="0" max="1" data-box="game" data-key="' + k + '" placeholder="' + k + '" value="' + esc(c.gameBox && c.gameBox[k] != null ? c.gameBox[k] : '') + '"></div>'; }).join('') +
+        ['x', 'y', 'w', 'h'].map(function (k) { return '<div class="column is-3"><input class="input is-small" type="number" step="0.01" min="0" max="1" data-box="game" data-key="' + k + '" placeholder="' + k + '" value="' + esc(c.gameBox && c.gameBox[k] != null ? Number(c.gameBox[k]).toFixed(3) : '') + '"></div>'; }).join('') +
         '</div></div>' +
         '<div class="buttons are-small"><button class="button is-small is-info is-light" data-action="detect-tracking">Detect faces / webcam</button>' +
         '<button class="button is-small is-light" data-action="apply-detected-boxes">Use detected boxes</button>' +
@@ -1118,7 +1604,8 @@
         '<p class="help" id="ns-tracking-note">Auto mode uses tracked faces (two-speaker split), a detected corner webcam, or defaults.</p>' +
         '<div class="columns is-variable is-2"><div class="column"><label class="label is-small">Trim start (s)</label><input class="input is-small" type="number" step="0.1" data-bind="start" value="' + esc(c.start) + '"></div>' +
         '<div class="column"><label class="label is-small">Trim end (s)</label><input class="input is-small" type="number" step="0.1" data-bind="end" value="' + esc(c.end) + '"></div></div>' +
-        '<h3 class="title is-6 mt-3">Timeline pieces</h3><table class="table is-narrow is-fullwidth is-size-7"><thead><tr><th>Start</th><th>End</th><th>Speed</th><th>Volume</th><th></th></tr></thead><tbody>' + pieceRows + '</tbody></table>' +
+        '<h3 class="title is-6 mt-3">Timeline pieces</h3><p class="help mb-1">Drag the piece edges on the timeline under the preview to trim, or edit start/end/speed/volume here. Click/drag the timeline to scrub; click a piece to select it.</p>' +
+        '<div style="overflow-x:auto;"><table class="table is-narrow is-fullwidth is-size-7"><thead><tr><th>Start</th><th>End</th><th>Speed</th><th>Vol %</th><th></th></tr></thead><tbody>' + pieceRows + '</tbody></table></div>' +
         '<div class="buttons are-small"><button class="button is-small is-info is-light" data-action="split-piece">Split at playhead</button>' +
         '<button class="button is-small is-light" data-action="add-piece">Add piece</button>' +
         '<button class="button is-small is-light" data-action="reset-pieces">Reset to clip range</button></div>' +
@@ -1276,11 +1763,13 @@
       else if (t.dataset.wordEdit != null) { applyWordEdit(t); }
       else if (t.dataset.overlayField) { applyOverlayField(t); }
       else if (t.dataset.box) { applyBoxField(t); }
+      else if (t.dataset.pieceField) { applyPieceField(t); }
       else if (t.id === 'ns-transcript-search') { filterTranscript(t.value); }
     });
     S.panel.addEventListener('change', function (ev) {
       var t = ev.target;
       if (t.dataset.bind) { applyBind(t); }
+      else if (t.dataset.pieceField) { applyPieceField(t); }
       else if (t.dataset.overlayAsset != null) {
         var ov = S.cfg.overlays[Number(t.dataset.overlayAsset)];
         if (ov) { recordHistory('overlay-asset:' + t.dataset.overlayAsset); ov.assetId = t.value; scheduleSave(); onVideoTime(); }
@@ -1309,7 +1798,44 @@
       if (c.end <= c.start + 0.2) { if (path === 'start') c.end = c.start + 0.5; else c.start = Math.max(0, c.end - 0.5); }
     }
     else if (path === 'resolution') { c.resolution = val; }
+    else if (path === 'layout') {
+      c.layout = val;
+      if (val !== 'split') { S.boxEditMode = false; S.drawBoxMode = false; }
+    }
     else c[path] = val;
+    if (path === 'camSplitPct') { c.camSplitPct = clamp(Number(val) || 50, 20, 80); }
+    if (path === 'zoomIntensity') { c.zoomIntensity = clamp(Number(val) || 100, 50, 200); }
+    renderTimelineStrip();
+    scheduleSave(); onVideoTime();
+  }
+
+  function applyPieceField(el) {
+    var c = S.cfg;
+    if (!c) return;
+    ensurePieces();
+    var idx = Number(el.dataset.index);
+    var field = el.dataset.pieceField;
+    var p = c.pieces[idx];
+    if (!p) return;
+    recordHistory('piece:' + idx + ':' + field);
+    var v = Number(el.value);
+    if (!isFinite(v)) return;
+    var dur = timelineDuration();
+    if (field === 'start') {
+      p.start = clamp(v, 0, Math.max(0, p.end - 0.25));
+      el.value = p.start.toFixed(2);
+    } else if (field === 'end') {
+      p.end = clamp(v, p.start + 0.25, Math.max(p.start + 0.25, dur));
+      el.value = p.end.toFixed(2);
+    } else if (field === 'speed') {
+      p.speed = clamp(v, 0.5, 3);
+      el.value = p.speed.toFixed(2);
+    } else if (field === 'volume') {
+      p.volume = clamp(v, 0, 200) / 100;
+      el.value = Math.round(p.volume * 100);
+    }
+    if (field === 'start' || field === 'end') syncClipBoundsFromPieces(c);
+    renderTimelineStrip();
     scheduleSave(); onVideoTime();
   }
 
@@ -1444,28 +1970,40 @@
     if (action === 'split-piece') { splitAtPlayhead(); return; }
     if (action === 'add-piece') {
       recordHistory(null);
-      c.pieces = c.pieces && c.pieces.length ? c.pieces : [{ start: c.start, end: c.end, speed: 1, volume: 1 }];
+      ensurePieces();
       var last = c.pieces[c.pieces.length - 1];
       var s = Math.min(c.end - 1, Number(last.end));
       c.pieces.push({ start: s, end: Math.min(c.end, s + 5), speed: 1, volume: 1 });
-      renderPanel(); scheduleSave(); return;
+      renderPanel(); renderTimelineStrip(); scheduleSave(); return;
     }
     if (action === 'remove-piece') {
       var i = Number(btn.dataset.index);
+      ensurePieces();
       if (c.pieces && c.pieces.length > 1) {
         recordHistory(null);
         c.pieces.splice(i, 1);
         c.start = Math.min.apply(null, c.pieces.map(function (p) { return p.start; }));
         c.end = Math.max.apply(null, c.pieces.map(function (p) { return p.end; }));
+        S.selectedPiece = null;
       } else toast('Cannot remove the only piece', 'warning');
-      renderPanel(); scheduleSave(); onVideoTime(); return;
+      renderPanel(); renderTimelineStrip(); scheduleSave(); onVideoTime(); return;
     }
-    if (action === 'reset-pieces') { recordHistory(null); c.pieces = []; renderPanel(); scheduleSave(); onVideoTime(); return; }
+    if (action === 'reset-pieces') { recordHistory(null); c.pieces = []; S.selectedPiece = null; renderPanel(); renderTimelineStrip(); scheduleSave(); onVideoTime(); return; }
     if (action === 'split-preset') {
       recordHistory(null);
       c.camSplitPct = Number(btn.dataset.value) || 50;
       renderPanel(); scheduleSave(); onVideoTime(); return;
     }
+    if (action === 'toggle-box-edit') {
+      S.boxEditMode = !S.boxEditMode;
+      if (S.boxEditMode) {
+        if (c.layout !== 'split') { recordHistory(null); c.layout = 'split'; }
+        S.drawBoxMode = false;
+      }
+      renderPanel(); scheduleSave(); onVideoTime(); return;
+    }
+    if (action === 'box-target') { S.boxTarget = btn.dataset.value === 'game' ? 'game' : 'cam'; renderPanel(); drawBoxEditor(c); updateBoxEditorUi(); return; }
+    if (action === 'toggle-draw-box') { S.drawBoxMode = !S.drawBoxMode; if (S.drawBoxMode && !S.boxEditMode) { S.boxEditMode = true; if (c.layout !== 'split') { c.layout = 'split'; } } renderPanel(); onVideoTime(); return; }
     if (action === 'detect-tracking') {
       btn.disabled = true;
       var note = $('ns-tracking-note');
@@ -1622,7 +2160,8 @@
             method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ start: s, end: e })
           }).catch(function (err) { console.warn('[studio] time patch failed', err); });
         }
-        renderPanel(); scheduleSave(); onVideoTime(); toast('Trim applied', 'success');
+        S.selectedPiece = null;
+        renderPanel(); renderTimelineStrip(); scheduleSave(); onVideoTime(); toast('Trim applied', 'success');
       }
       return;
     }
@@ -1677,7 +2216,8 @@
     var b = { start: vt, end: p.end, speed: p.speed, volume: p.volume };
     pieces.splice(idx, 1, a, b);
     c.pieces = pieces;
-    renderPanel(); scheduleSave(); onVideoTime();
+    S.selectedPiece = null;
+    renderPanel(); renderTimelineStrip(); scheduleSave(); onVideoTime();
     toast('Split piece at ' + fmtTime(vt), 'success');
   }
 
@@ -1818,7 +2358,7 @@
 
   function startRender(btn) {
     if (!S.clip || !S.clip.id) return toast('Select a clip suggestion first', 'warning');
-    btn.disabled = true; btn.textContent = 'Rendering...';
+    if (btn) { btn.disabled = true; btn.textContent = 'Rendering...'; }
     var statusEl = $('ns-render-status');
     saveNow().then(function () {
       return api('/api/jobs/' + jobId + '/suggestions/' + S.clip.id + '/render', {
@@ -1830,7 +2370,7 @@
       if (statusEl) statusEl.innerHTML = '<p class="is-size-7 has-text-info">Rendering... <span id="ns-render-pct">0%</span></p><progress class="progress is-small is-primary" id="ns-render-bar" max="100" value="0"></progress><p class="is-size-7 has-text-grey" id="ns-render-stage"></p>';
       pollRender();
     }).catch(function (e) {
-      btn.disabled = false; btn.textContent = 'Render clip';
+      if (btn) { btn.disabled = false; btn.textContent = 'Render clip'; }
       if (statusEl) statusEl.innerHTML = '<div class="notification is-danger is-size-7">' + esc(e.message) + '</div>';
     });
   }
@@ -1890,28 +2430,60 @@
   }
 
   window.addEventListener('resize', function () {
-    if (S.cfg && S.video) onVideoTime();
+    if (S.cfg && S.video) { renderTimelineStrip(); onVideoTime(); }
   });
+
+  function toggleKeysOverlay(show) {
+    S.showKeys = show != null ? !!show : !S.showKeys;
+    var el = $('ns-keys-overlay');
+    if (el) el.hidden = !S.showKeys;
+  }
+
+  function removeSelectedPiece() {
+    var c = S.cfg;
+    if (!c) return;
+    ensurePieces();
+    if (S.selectedPiece == null || !c.pieces[S.selectedPiece]) return toast('Select a piece on the timeline first', 'warning');
+    if (c.pieces.length <= 1) return toast('Cannot remove the only piece', 'warning');
+    recordHistory(null);
+    c.pieces.splice(S.selectedPiece, 1);
+    S.selectedPiece = null;
+    syncClipBoundsFromPieces(c);
+    renderPanel(); renderTimelineStrip(); scheduleSave(); onVideoTime();
+    toast('Piece removed', 'info');
+  }
 
   document.addEventListener('keydown', function (ev) {
     if (!S.cfg) return;
     var t = ev.target;
     var tag = t && t.tagName ? t.tagName.toUpperCase() : '';
-    var typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON'
+    var textTyping = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
       || (t && t.isContentEditable);
+    var typing = textTyping || tag === 'BUTTON';
     var mod = ev.ctrlKey || ev.metaKey;
     var key = String(ev.key || '').toLowerCase();
     if (mod && key === 'z') {
-      if (typing && t && t.dataset && !t.dataset.wordEdit) return; // let text inputs undo normally
+      if (textTyping && t && t.dataset && !t.dataset.wordEdit) return; // let text inputs undo normally
       ev.preventDefault();
       if (ev.shiftKey) redo(); else undo();
       return;
     }
     if (mod && key === 'y') {
-      if (typing) return;
+      if (textTyping) return;
       ev.preventDefault(); redo(); return;
     }
-    if (typing || mod || ev.altKey) return;
+    if (key === 'escape') {
+      if (S.showKeys) { toggleKeysOverlay(false); ev.preventDefault(); }
+      return;
+    }
+    if (key === '?' || (ev.shiftKey && key === '/')) {
+      if (textTyping) return;
+      ev.preventDefault(); toggleKeysOverlay(); return;
+    }
+    if (typing || mod || ev.altKey) {
+      // Let focused buttons keep Space activation, but other shortcuts still work.
+      if (!(tag === 'BUTTON' && !textTyping && key !== ' ' && ev.code !== 'Space')) return;
+    }
     if (key === ' ' || ev.code === 'Space') {
       if (!S.video) return;
       ev.preventDefault();
@@ -1923,6 +2495,53 @@
       } else {
         S.video.pause();
       }
+      return;
+    }
+    if (key === 'j' || key === 'l' || key === 'k') {
+      ev.preventDefault();
+      if (!S.video) return;
+      if (key === 'k') { S.video.pause(); return; }
+      var delta = key === 'j' ? -2 : 2;
+      var maxDur = timelineDuration();
+      S.video.currentTime = clamp((Number(S.video.currentTime) || 0) + delta, 0, maxDur - 0.02);
+      onVideoTime();
+      return;
+    }
+    if (key === 'arrowleft' || key === 'arrowright') {
+      ev.preventDefault();
+      if (!S.video) return;
+      S.video.pause();
+      var step = (key === 'arrowleft' ? -1 : 1) / 30;
+      S.video.currentTime = clamp((Number(S.video.currentTime) || 0) + step, 0, timelineDuration() - 1 / 60);
+      onVideoTime();
+      return;
+    }
+    if (key === 'i' || key === 'o') {
+      ev.preventDefault();
+      if (!S.video) return;
+      var vt = Number(S.video.currentTime) || 0;
+      recordHistory('trim-key');
+      if (key === 'i') S.cfg.start = clamp(vt, 0, Math.max(0, S.cfg.end - 0.25));
+      else S.cfg.end = clamp(vt, S.cfg.start + 0.25, timelineDuration());
+      renderPanel(); renderTimelineStrip(); scheduleSave(); onVideoTime();
+      toast(key === 'i' ? 'Clip start set' : 'Clip end set', 'success');
+      return;
+    }
+    if (key === 'e') {
+      ev.preventDefault();
+      if (!S.clip || !S.clip.id) return toast('Select a clip suggestion first', 'warning');
+      S.tab = 'export';
+      Array.prototype.forEach.call(document.querySelectorAll('#ns-tabs button'), function (x) {
+        x.classList.toggle('is-info', x.dataset.tab === S.tab);
+        x.classList.toggle('is-light', x.dataset.tab !== S.tab);
+      });
+      renderPanel();
+      startRender($('ns-render-btn'));
+      return;
+    }
+    if (key === 'delete' || key === 'backspace') {
+      ev.preventDefault();
+      removeSelectedPiece();
       return;
     }
     if (key === 's') {
