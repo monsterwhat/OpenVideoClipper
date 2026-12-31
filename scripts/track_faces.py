@@ -1,9 +1,11 @@
-"""Optional face/subject tracking for OVC auto-reframe.
+"""Optional face/subject tracking for OVC auto-reframe and split-screen layouts.
 
 Usage: python track_faces.py <video-path> [--interval 1.0] [--max-samples 600]
 Requires opencv-python (cv2). Prints JSON lines:
   {"type":"progress","pct":...}
-  {"type":"complete","samples":[{"t":0.0,"x":0.5,"y":0.4},...]}
+  {"type":"complete","samples":[{"t":0.0,"x":0.5,"y":0.4,"confidence":0.8,
+                                  "faces":[{"x":0.1,"y":0.05,"w":0.2,"h":0.25}]},...],
+   "webcamBox":{"x":0.7,"y":0.02,"w":0.28,"h":0.32} | null}
   {"type":"error","error":"..."}
 When OpenCV is unavailable the script exits 1 and the Java side falls back to
 center crop with a logged warning.
@@ -15,6 +17,87 @@ import sys
 def emit(obj):
     sys.stdout.write(json.dumps(obj) + "\n")
     sys.stdout.flush()
+
+
+def smooth_samples(raw, window=2):
+    """Confidence-weighted moving average over neighbouring samples."""
+    out = []
+    for idx, s in enumerate(raw):
+        lo = max(0, idx - window)
+        hi = min(len(raw), idx + window + 1)
+        sw = 0.0
+        sx = 0.0
+        sy = 0.0
+        for j in range(lo, hi):
+            w = max(0.05, float(raw[j].get("confidence", 0.0)))
+            sw += w
+            sx += raw[j]["x"] * w
+            sy += raw[j]["y"] * w
+        out.append({
+            "t": s["t"],
+            "x": round(sx / sw, 4) if sw > 0 else s["x"],
+            "y": round(sy / sw, 4) if sw > 0 else s["y"],
+            "confidence": s.get("confidence", 0.0),
+            "faces": s.get("faces", []),
+        })
+    return out
+
+
+def detect_webcam_box(raw):
+    """Find a small, steady face that stays in a corner across a good share of samples."""
+    with_faces = [s for s in raw if s.get("faces")]
+    if len(with_faces) < 3:
+        return None
+    corners = {"tl": [], "tr": [], "bl": [], "br": []}
+    for s in with_faces:
+        for f in s["faces"]:
+            cx = f["x"] + f["w"] / 2.0
+            cy = f["y"] + f["h"] / 2.0
+            if f["w"] > 0.34 or f["h"] > 0.38:
+                continue
+            if cy < 0.55:
+                key = "tl" if cx < 0.5 else "tr"
+            else:
+                key = "bl" if cx < 0.5 else "br"
+            # must be reasonably close to the assigned corner
+            near_h = cx < 0.38 if key.endswith("l") else cx > 0.62
+            near_v = cy < 0.42 if key.startswith("t") else cy > 0.58
+            if near_h and near_v:
+                corners[key].append(f)
+
+    best = None
+    best_count = 0
+    for key, faces in corners.items():
+        if len(faces) > best_count:
+            best_count = len(faces)
+            best = faces
+    if not best or best_count < max(2, int(0.30 * len(with_faces))):
+        return None
+
+    # keep faces that agree with the median position (steady webcam)
+    xs = sorted(f["x"] + f["w"] / 2.0 for f in best)
+    ys = sorted(f["y"] + f["h"] / 2.0 for f in best)
+    mx = xs[len(xs) // 2]
+    my = ys[len(ys) // 2]
+    steady = [f for f in best
+              if abs((f["x"] + f["w"] / 2.0) - mx) < 0.12
+              and abs((f["y"] + f["h"] / 2.0) - my) < 0.12]
+    if len(steady) < max(2, int(0.25 * len(with_faces))):
+        return None
+    ws = sorted(f["w"] for f in steady)
+    hs = sorted(f["h"] for f in steady)
+    mw = ws[len(ws) // 2]
+    mh = hs[len(hs) // 2]
+    if mw > 0.33 or mh > 0.37 or mw * mh > 0.12:
+        return None
+    # expand a little around the face for a natural webcam framing
+    pad_x = mw * 0.55
+    pad_y = mh * 0.55
+    x = max(0.0, mx - mw / 2.0 - pad_x)
+    y = max(0.0, my - mh / 2.0 - pad_y)
+    w = min(1.0 - x, mw + pad_x * 2.0)
+    h = min(1.0 - y, mh + pad_y * 2.0)
+    return {"x": round(x, 4), "y": round(y, 4), "w": round(w, 4), "h": round(h, 4)}
 
 
 def main(argv):
@@ -66,36 +149,49 @@ def main(argv):
             times = [0.0]
 
         raw = []
+        last_x, last_y = 0.5, 0.4
         for idx, t in enumerate(times):
             cap.set(cv2.CAP_PROP_POS_MSEC, t * 1000.0)
             ok, frame = cap.read()
             if not ok or frame is None:
                 continue
-            h, w = frame.shape[:2]
-            cx, cy = 0.5, 0.4
+            fh, fw = frame.shape[:2]
+            faces = []
             if use_face:
-                scale = 480.0 / max(1, w)
-                small = cv2.resize(frame, (max(1, int(w * scale)), max(1, int(h * scale))))
+                scale = 480.0 / max(1, fw)
+                small = cv2.resize(frame, (max(1, int(fw * scale)), max(1, int(fh * scale))))
                 gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
-                faces = cascade.detectMultiScale(gray, 1.1, 5, minSize=(30, 30))
-                if len(faces) > 0:
-                    x, y, fw, fh = max(faces, key=lambda f: f[2] * f[3])
-                    cx = (x + fw / 2.0) / small.shape[1]
-                    cy = (y + fh / 2.0) / small.shape[0]
-            raw.append({"t": round(t, 3), "x": round(cx, 4), "y": round(cy, 4)})
+                detected = cascade.detectMultiScale(gray, 1.1, 5, minSize=(28, 28))
+                if len(detected) > 0:
+                    ordered = sorted(detected, key=lambda f: f[2] * f[3], reverse=True)
+                    for (x, y, w, h) in ordered[:3]:
+                        faces.append({
+                            "x": round(x / small.shape[1], 4),
+                            "y": round(y / small.shape[0], 4),
+                            "w": round(w / small.shape[1], 4),
+                            "h": round(h / small.shape[0], 4),
+                        })
+            if faces:
+                primary = faces[0]
+                cx = primary["x"] + primary["w"] / 2.0
+                cy = primary["y"] + primary["h"] / 2.0
+                conf = max(0.2, min(1.0, 0.4 + primary["w"] * primary["h"] * 12.0))
+                last_x, last_y = cx, cy
+            else:
+                # keep previous position with low confidence so Java smoothing
+                # can bridge brief detection misses without jumping to center
+                cx, cy = last_x, last_y
+                conf = 0.0
+            raw.append({"t": round(t, 3), "x": round(cx, 4), "y": round(cy, 4),
+                        "confidence": round(conf, 3), "faces": faces})
             if idx % 10 == 0:
                 emit({"type": "progress", "pct": int((idx + 1) / len(times) * 100)})
         cap.release()
 
-        # Smooth with a simple 5-sample moving average
-        samples = []
-        for idx, s in enumerate(raw):
-            lo = max(0, idx - 2)
-            hi = min(len(raw), idx + 3)
-            xs = [raw[j]["x"] for j in range(lo, hi)]
-            ys = [raw[j]["y"] for j in range(lo, hi)]
-            samples.append({"t": s["t"], "x": round(sum(xs) / len(xs), 4), "y": round(sum(ys) / len(ys), 4)})
-        emit({"type": "complete", "samples": samples, "faceDetector": use_face})
+        samples = smooth_samples(raw, 2)
+        webcam_box = detect_webcam_box(raw)
+        emit({"type": "complete", "samples": samples, "webcamBox": webcam_box,
+              "faceDetector": use_face})
         return 0
     except Exception as exc:
         emit({"type": "error", "error": "%s: %s" % (type(exc).__name__, exc)})

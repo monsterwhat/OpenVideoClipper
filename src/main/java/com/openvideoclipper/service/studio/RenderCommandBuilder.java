@@ -24,9 +24,12 @@ public class RenderCommandBuilder {
         public Path output;
         public Path musicFile;
         public Path logoFile;
-        public Path hookSfxFile;
-        public Path popSfxFile;
         public Map<String, Path> assets = new HashMap<>();
+        /** Image dimensions (width,height) per asset id, used for B-roll aspect and Ken Burns. */
+        public Map<String, int[]> assetDimensions = new HashMap<>();
+        /** Synthesized SFX files by cue type (pop/ding/whoosh/impact). */
+        public Map<String, Path> sfxFiles = new HashMap<>();
+        public List<SfxScheduler.Cue> sfxCues = new ArrayList<>();
         public List<Piece> pieces = new ArrayList<>();
         public double totalDuration = 10;
         public boolean hasAudio = true;
@@ -34,6 +37,8 @@ public class RenderCommandBuilder {
         public double sourceHeight = 720;
         public double cropLeftFraction = 0.5;
         public double cropTopFraction = 0.5;
+        /** Per-frame crop-center keyframes in output time; empty = static crop. */
+        public List<AutoReframe.CropKeyframe> cropKeyframes = new ArrayList<>();
         public String assFileName = "captions.ass";
         public String filterFileName = "filter.txt";
         public String hookText = "";
@@ -87,12 +92,17 @@ public class RenderCommandBuilder {
             logoIdx = nextInput++;
         }
 
-        // Optional hook sfx input
-        int sfxIdx = -1;
-        if (in.hookSfxFile != null && Files.exists(in.hookSfxFile)) {
+        // Scheduled SFX inputs (one input per cue; small cues count)
+        List<Integer> sfxInputIdx = new ArrayList<>();
+        for (SfxScheduler.Cue cue : in.sfxCues) {
+            Path p = in.sfxFiles.get(cue.type());
+            if (p == null || !Files.exists(p)) {
+                sfxInputIdx.add(null);
+                continue;
+            }
             args.add("-i");
-            args.add(in.hookSfxFile.toAbsolutePath().toString());
-            sfxIdx = nextInput++;
+            args.add(p.toAbsolutePath().toString());
+            sfxInputIdx.add(nextInput++);
         }
 
         // Overlay media inputs
@@ -229,10 +239,11 @@ public class RenderCommandBuilder {
                     + ",pad=" + W + ":" + H + ":(ow-iw)/2:(oh-ih)/2:color=black,setsar=1[vlayout]");
             } else {
                 String preScale = zoom > 1.001 ? "scale=iw*" + f(zoom) + ":ih*" + f(zoom) + "," : "";
+                String xFrac = cropAxisExpr(in.cropKeyframes, in.cropLeftFraction, true);
+                String yFrac = cropAxisExpr(in.cropKeyframes, in.cropTopFraction, false);
                 filters.add("[" + vCur + "]" + preScale + "scale=" + W + ":" + H
                     + ":force_original_aspect_ratio=increase,crop=" + W + ":" + H
-                    + ":(in_w-out_w)*" + f(clamp01(in.cropLeftFraction))
-                    + ":(in_h-out_h)*" + f(clamp01(in.cropTopFraction)) + ",setsar=1[vlayout]");
+                    + ":'(in_w-out_w)*" + xFrac + "':'(in_h-out_h)*" + yFrac + "',setsar=1[vlayout]");
             }
             vLayout = "vlayout";
         }
@@ -298,18 +309,66 @@ public class RenderCommandBuilder {
             Integer idx = overlayInputIdx.get(oi);
             if (isMediaOverlay(ov) && idx != null) {
                 boolean image = Boolean.TRUE.equals(overlayIsImage.get(idx));
-                double sizeFactor = ov.sizePct <= 10 ? 100 : ov.sizePct;
-                int targetW = even(W * sizeFactor / 100.0);
+                boolean fullscreen = ov.fullscreen;
+                boolean motion = !"none".equalsIgnoreCase(ov.motion == null ? "kenburns" : ov.motion);
+                int[] dims = in.assetDimensions.get(ov.assetId);
+                double aspect = (dims != null && dims[0] > 0 && dims[1] > 0)
+                    ? (double) dims[0] / (double) dims[1] : 16.0 / 9.0;
+                int targetW;
+                int targetH;
+                int x;
+                int y;
+                if (fullscreen) {
+                    targetW = even(W);
+                    targetH = even(H);
+                    x = 0;
+                    y = 0;
+                } else {
+                    double sizeFactor = ov.sizePct >= 20 ? ov.sizePct : 45;
+                    targetW = even(W * sizeFactor / 100.0);
+                    targetH = even(targetW / Math.max(0.2, aspect));
+                    if (targetH > H * 0.85) {
+                        targetH = even(H * 0.85);
+                        targetW = even(targetH * aspect);
+                    }
+                    x = (int) Math.round(W * ov.xPct / 100.0 - targetW / 2.0);
+                    y = (int) Math.round(H * ov.yPct / 100.0);
+                    x = Math.max(0, Math.min(Math.max(0, W - targetW), x));
+                    y = Math.max(0, Math.min(Math.max(0, H - targetH), y));
+                }
                 String ovLabel = "ov" + (ovNum++);
-                filters.add("[" + idx + ":v]scale=" + targetW + ":-2,setsar=1[" + ovLabel + "S]");
-                int x = (int) Math.round(W * ov.xPct / 100.0 - targetW / 2.0);
-                int y = (int) Math.round(H * ov.yPct / 100.0);
-                x = Math.max(0, Math.min(W - 2, x));
-                y = Math.max(0, Math.min(H - 2, y));
+                if (image) {
+                    if (motion) {
+                        int bigW = even(targetW * 2.0);
+                        int bigH = even(targetH * 2.0);
+                        filters.add("[" + idx + ":v]scale=" + bigW + ":" + bigH
+                            + ":force_original_aspect_ratio=increase,crop=" + bigW + ":" + bigH
+                            + ",zoompan=z='min(zoom+0.0010,1.16)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
+                            + ":d=1:s=" + targetW + "x" + targetH + ":fps=30,setsar=1"
+                            + ",setpts=PTS+" + f(st) + "/TB[" + ovLabel + "S]");
+                    } else {
+                        filters.add("[" + idx + ":v]scale=" + targetW + ":" + targetH
+                            + ":force_original_aspect_ratio=increase,crop=" + targetW + ":" + targetH
+                            + ",setsar=1,setpts=PTS+" + f(st) + "/TB[" + ovLabel + "S]");
+                    }
+                } else {
+                    if (motion) {
+                        int bigW = even(targetW * 1.08);
+                        int bigH = even(targetH * 1.08);
+                        filters.add("[" + idx + ":v]scale=" + bigW + ":" + bigH
+                            + ":force_original_aspect_ratio=increase,crop=" + targetW + ":" + targetH
+                            + ":'(in_w-out_w)*(0.5+0.12*sin(t/4))':'(in_h-out_h)*(0.5+0.12*cos(t/5))'"
+                            + ",setsar=1,setpts=PTS+" + f(st) + "/TB[" + ovLabel + "S]");
+                    } else {
+                        filters.add("[" + idx + ":v]scale=" + targetW + ":" + targetH
+                            + ":force_original_aspect_ratio=increase,crop=" + targetW + ":" + targetH
+                            + ",setsar=1,setpts=PTS+" + f(st) + "/TB[" + ovLabel + "S]");
+                    }
+                }
                 String next = "vov" + (ovNum++);
-                String enable = image ? ":shortest=1" : "";
+                String eof = image ? "" : ":eof_action=pass";
                 filters.add("[" + vCur + "][" + ovLabel + "S]overlay=x=" + x + ":y=" + y
-                    + ":enable='between(t," + f(st) + "," + f(en) + ")'" + enable + "[" + next + "]");
+                    + ":enable='between(t," + f(st) + "," + f(en) + ")'" + eof + "[" + next + "]");
                 vCur = next;
                 continue;
             }
@@ -398,10 +457,22 @@ public class RenderCommandBuilder {
                 aCur = "amixed";
             }
         }
-        if (sfxIdx >= 0 && !"off".equalsIgnoreCase(cfg.sfxLevel)) {
-            double sfxVol = "punchy".equalsIgnoreCase(cfg.sfxLevel) ? 0.7 : 0.4;
-            filters.add("[" + sfxIdx + ":a]volume=" + f(sfxVol) + ",adelay=60|60[sfxmix]");
-            filters.add("[" + aCur + "][sfxmix]amix=inputs=2:duration=first:dropout_transition=0[asfx]");
+        List<String> sfxLabels = new ArrayList<>();
+        for (int i = 0; i < in.sfxCues.size(); i++) {
+            Integer sIdx = i < sfxInputIdx.size() ? sfxInputIdx.get(i) : null;
+            if (sIdx == null) continue;
+            SfxScheduler.Cue cue = in.sfxCues.get(i);
+            String lbl = "sfx" + i;
+            int ms = (int) Math.max(0, Math.round(cue.time() * 1000.0));
+            filters.add("[" + sIdx + ":a]volume=" + f(cue.volume()) + ",adelay=" + ms + "|" + ms + "[" + lbl + "]");
+            sfxLabels.add(lbl);
+        }
+        if (!sfxLabels.isEmpty()) {
+            StringBuilder mix = new StringBuilder("[" + aCur + "]");
+            for (String lbl : sfxLabels) mix.append("[").append(lbl).append("]");
+            mix.append("amix=inputs=").append(sfxLabels.size() + 1)
+               .append(":duration=first:dropout_transition=0[asfx]");
+            filters.add(mix.toString());
             aCur = "asfx";
         }
         String aFinal = "afinal";
@@ -534,5 +605,42 @@ public class RenderCommandBuilder {
         String s = String.format(Locale.ROOT, "%.4f", v);
         s = s.replaceAll("0+$", "").replaceAll("\\.$", "");
         return s.isEmpty() ? "0" : s;
+    }
+
+    /**
+     * Builds the normalized crop fraction expression (0..1) for FFmpeg crop x/y.
+     * With per-frame keyframes it produces a piecewise-linear expression over `t`;
+     * otherwise it returns the static fallback fraction.
+     */
+    public static String cropAxisExpr(List<AutoReframe.CropKeyframe> keyframes, double fallback,
+                                      boolean leftAxis) {
+        if (keyframes == null || keyframes.isEmpty()) {
+            return f(clamp01(fallback));
+        }
+        List<double[]> pts = new ArrayList<>();
+        for (AutoReframe.CropKeyframe k : keyframes) {
+            pts.add(new double[]{k.t(), leftAxis ? k.left() : k.top()});
+        }
+        pts.sort(java.util.Comparator.comparingDouble(a -> a[0]));
+        // de-duplicate equal timestamps (keep latest)
+        List<double[]> clean = new ArrayList<>();
+        for (double[] p : pts) {
+            if (!clean.isEmpty() && Math.abs(clean.get(clean.size() - 1)[0] - p[0]) < 1e-4) {
+                clean.set(clean.size() - 1, p);
+            } else {
+                clean.add(p);
+            }
+        }
+        if (clean.size() == 1) return f(clamp01(clean.get(0)[1]));
+        String expr = f(clean.get(clean.size() - 1)[1]);
+        for (int i = clean.size() - 2; i >= 0; i--) {
+            double t0 = clean.get(i)[0], t1 = clean.get(i + 1)[0];
+            double v0 = clean.get(i)[1], v1 = clean.get(i + 1)[1];
+            double dt = t1 - t0;
+            if (dt < 1e-4) continue;
+            String seg = f(v0) + "+(" + f(v1 - v0) + ")*(t-" + f(t0) + ")/" + f(dt);
+            expr = "if(lt(t," + f(t1) + ")," + seg + "," + expr + ")";
+        }
+        return "max(0,min(1," + expr + "))";
     }
 }

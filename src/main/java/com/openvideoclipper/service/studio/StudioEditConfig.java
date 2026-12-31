@@ -16,6 +16,10 @@ public class StudioEditConfig {
     public static class Box {
         public double x, y, w, h;
         public Box(double x, double y, double w, double h) { this.x = x; this.y = y; this.w = w; this.h = h; }
+        public double x() { return x; }
+        public double y() { return y; }
+        public double w() { return w; }
+        public double h() { return h; }
     }
 
     public static class Piece {
@@ -39,6 +43,10 @@ public class StudioEditConfig {
         public String position = "center";
         public String textCase = "";
         public double opacity = 1.0;
+        /** Media overlays: full-screen cutaway vs picture-in-picture. */
+        public boolean fullscreen = false;
+        /** Media overlays: "kenburns" (slow zoom / gentle motion) or "none". */
+        public String motion = "kenburns";
     }
 
     // Overall
@@ -221,11 +229,19 @@ public class StudioEditConfig {
                 ov.background = str(om.get("background"), "");
                 ov.xPct = clampInt((int) dbl(om.get("xPct"), 50), 0, 100);
                 ov.yPct = clampInt((int) dbl(om.get("yPct"), 20), 0, 100);
-                ov.sizePct = clampInt((int) dbl(om.get("sizePct"), 5), 2, 20);
+                // Text/shape overlays use percentage-of-height font sizes (2..20);
+                // media overlays use width percentage for PiP/full-screen (up to 100).
+                boolean mediaOverlay = ov.type != null
+                    && java.util.regex.Pattern.matches("image|video|broll|logo", ov.type);
+                ov.sizePct = mediaOverlay
+                    ? clampInt((int) dbl(om.get("sizePct"), 45), 2, 100)
+                    : clampInt((int) dbl(om.get("sizePct"), 5), 2, 20);
                 ov.assetId = str(om.get("assetId"), null);
                 ov.position = str(om.get("position"), "center");
                 ov.textCase = str(om.get("textCase"), "");
                 ov.opacity = dbl(om.get("opacity"), 1.0);
+                ov.fullscreen = bool(om.get("fullscreen"), false);
+                ov.motion = str(om.get("motion"), "kenburns");
                 c.overlays.add(ov);
             }
         }

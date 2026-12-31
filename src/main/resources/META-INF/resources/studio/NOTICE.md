@@ -26,6 +26,8 @@ Source: https://github.com/bennettc1213/clipmint-app
    - Removed external Google Fonts `<link>` tags, `manifest.webmanifest` link, `longaudio.js`,
      `pwa.js`, and Clipmint's host `claude` integration module script.
    - Added `<script src="ovc-bridge.js"></script>` after `ui.js`.
+   - `.mainnav button` now has `flex: 0 0 auto` so narrow/mobile widths scroll the
+     nav instead of compressing buttons and overlapping their labels.
 2. `app.js`:
    - Appended an exposure seam at the end of the IIFE block:
      `window.OVCStudio = { S, finishClip, showResults, renderGrid, drawThumb, scoreClip, renderScore,
@@ -36,7 +38,8 @@ Source: https://github.com/bennettc1213/clipmint-app
 3. `ovc-bridge.js` (new, OVC-authored): boots the editor from `GET /api/jobs/{id}/studio`
    (video URL, words/segments, suggestions + `aiMeta` + saved `editConfig`), hides Clipmint's
    upload/cloud-AI shell, restores saved edit configs, opens `?clip=<suggestionId>` in the editor
-   when requested, and autosaves edits back via `PUT /api/jobs/{id}/suggestions/{sid}/edit`.
+   when requested, autosaves edits back via `PUT /api/jobs/{id}/suggestions/{sid}/edit`,
+   and mirrors OVC's `data-theme` light/dark setting into the iframe.
 4. `packs/manifest.json`: filtered to face-tracking entries only (Whisper packs removed).
 5. `packs.js`: unchanged (used for face pack reconstruction).
 

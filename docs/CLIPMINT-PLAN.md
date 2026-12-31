@@ -120,7 +120,7 @@ Legend: **Have** = already in OVC; **W** = wrapped Clipmint UI; **N** = native r
 | Keyboard shortcuts (Space, S split, undo/redo, etc.) | W + N | P2/P6 | |
 | "Nothing expires": persistent transcripts/edits | Have | — | SQLite persistence |
 | AI cloud providers (Groq/Gemini/Claude/OpenAI/OpenRouter) | Skip/Optional | — | OVC local Ollama/Bionic only (Clipmint issue #4 asks for this) |
-| Playwright smoke tests + fixture; cross-platform release CI | N | P7 | CI only — never run browser automation in this session |
+| Playwright smoke tests + fixture; cross-platform release CI | N | P7 | CI workflow; local browser runs require explicit owner permission |
 | UI motion polish (cursor ring, magnetic buttons, spotlight) | Optional | — | Nice-to-have, not parity blocker |
 
 ## 5. Risks & guardrails
@@ -131,7 +131,7 @@ Legend: **Have** = already in OVC; **W** = wrapped Clipmint UI; **N** = native r
 - **Large files:** avoid loading whole video into JVM heap; stream/range; wrapped editor fetches blob only when needed.
 - **Qute** parses `{...}` in inline JS — escape with `\{`.
 - **SQLite CHECK constraint** on `VideoJob.status` — any new status needs migration.
-- **Global rules:** no browser automation by the agent in this session; proper logging (LogUtil) with no empty catches; no secrets in logs (Bionic API key); no commits/pushes unless asked.
+- **Global rules:** browser automation only when the owner explicitly authorizes it in the current task; proper logging (LogUtil) with no empty catches; no secrets in logs (Bionic API key); no commits/pushes unless asked.
 
 ## 6. Upstream watch log
 
@@ -139,6 +139,7 @@ Legend: **Have** = already in OVC; **W** = wrapped Clipmint UI; **N** = native r
 |---|---|---|---|---|
 | 2026-12-30 | 5960cf9 | v1.9.2 | baseline (issues #1,#4,#5; PRs #2,#3) | parity matrix created |
 | 2026-12-30 | 5960cf9 | v1.9.2 | none (re-checked at end of implementation) | no changes; parity status in `docs/CLIPMINT-PARITY-STATUS.md` |
+| 2026-12-30 | 5960cf9 | v1.9.2 | none (re-checked after studio hardening) | no changes; issues #1/#4/#5 and PRs #2/#3 still open |
 
 ## 7. Implementation notes (executed 2026-12-30)
 
@@ -147,5 +148,12 @@ Legend: **Have** = already in OVC; **W** = wrapped Clipmint UI; **N** = native r
 - **P4 AI**: extraction prompt carries Clipmint's virality rubric (adapted to sentence indices), parsed tolerantly into `meta` and persisted in `aiMeta`; offline fallback scorer and auto-style ported in Java; `local_pick` added to MomentScoringService; `/api/jobs/{id}/suggestions/{sid}/{coach,translate,restyle}` endpoints; re-analysis options stored on VideoJob (`analysisOptionsJson`) and passed to LLM/local scorer; LLM failure/empty falls back to local scorer and job still reaches SUGGESTIONS_READY.
 - **P5 inputs**: `YtDlpImportService` downloads yt-dlp per OS/arch into `<storage>/tools`, daily update throttle, 3-day downloads cleanup, progress polling via `/api/import/link/{id}`; subtitle import via upload `subtitles` field or `POST /api/jobs/{id}/subtitles`, `continueProcessingImpl` now skips audio/transcription when a transcript is already present.
 - **P6 native studio**: `/job/{id}/studio/native` (`templates/studioNative.html` shell + `js/studio-native.js` + `ovc.css` section) with preview caption/hook/CTA/logo/overlay renderer and all editor tabs described in §3 P6.
-- **P7 tests/CI/docs**: 32 JUnit tests under `src/test/java`; `tests/fixture.mp4` (from Clipmint, attributed) + `tests/fixture.srt`; `tests/studio-smoke.mjs` (adapted from Clipmint web-smoke) + `.github/workflows/studio-smoke.yml` (CI only, not run locally); `ci.yml` now runs tests; parity status in `docs/CLIPMINT-PARITY-STATUS.md`.
-- **Verification performed locally**: `mvn test` (32 tests), `mvn -q -DskipTests package`, curl/Invoke-WebRequest smoke against dev server: wrapped static assets 200, boot JSON, edit config round-trip, manual suggestion creation, asset upload/serve/delete, brand kit CRUD, subtitle upload -> TRANSCRIPTION_REVIEW -> finalize -> local-scorer suggestions with aiMeta, reanalyze with avoid ranges, native render MP4 (h264/aac 720x1280 12s) + WebM (vp9/opus) + SRT + cover. No browser automation was executed.
+- **P7 tests/CI/docs**: 32 JUnit tests under `src/test/java`; `tests/fixture.mp4` (from Clipmint, attributed) + `tests/fixture.srt`; `tests/studio-smoke.mjs` (adapted from Clipmint web-smoke) + `.github/workflows/studio-smoke.yml` (CI workflow; later verified locally under owner authorization); `ci.yml` now runs tests; parity status in `docs/CLIPMINT-PARITY-STATUS.md`.
+- **Verification performed locally**: `mvn test` (32 tests), `mvn -q -DskipTests package`, curl/Invoke-WebRequest smoke against dev server: wrapped static assets 200, boot JSON, edit config round-trip, manual suggestion creation, asset upload/serve/delete, brand kit CRUD, subtitle upload -> TRANSCRIPTION_REVIEW -> finalize -> local-scorer suggestions with aiMeta, reanalyze with avoid ranges, native render MP4 (h264/aac 720x1280 12s) + WebM (vp9/opus) + SRT + cover. Initial P7 pass did not run browser automation.
+- **Post-P7 hardening (2026-12-30, browser verification owner-authorized)**:
+  - Continuous auto-reframe (`AutoReframe`) turns `track_faces.py` samples into output-timeline crop keyframes rendered as an FFmpeg piecewise-linear crop expression; empty/zero-confidence tracking still falls back to center crop.
+  - Split-screen parity: `scripts/track_faces.py` reports per-face boxes + corner-webcam heuristic; `FaceTrackService.TrackResult` exposes samples/webcamBox; `GET /api/jobs/{id}/tracking` returns compact samples and suggested split boxes (manual > webcam > two-speaker k-means > default). Native Layout tab has 50/50, 40/60, 30/70 presets, facecam top/bottom, normalized manual cam/game boxes and detect/apply/auto buttons.
+  - `SfxScheduler` schedules synthesized `pop`/`ding`/`whoosh`/`impact` cues from hook, keyword hits, piece starts and beat points with subtle/punchy/off volume and spacing; `RenderCommandBuilder` mixes all cues under voice (`adelay` + `amix`).
+  - B-roll: images use zoompan Ken Burns (2x oversized source, slow zoom to 1.16) and videos use 1.08x scale + sinusoidal crop motion; full-screen cutaway or PiP sizing/aspect from image dimensions; overlay inputs are shifted with `setpts=PTS+start/TB` so video starts at its first frame when enabled. Native Elements tab exposes full-screen/Ken Burns toggles, `broll`/`broll full-screen` add buttons, and upload creates an overlay when no placeholder exists.
+  - Native Studio polish: initial `TRANSCRIPTION_REVIEW` page load now shows the proceed button/prompt/tooltip without waiting for an SSE state event; wrapped Studio iframe mirrors OVC `data-theme` (MutationObserver on host) and its mobile nav buttons no longer overlap (`flex:0 0 auto`).
+  - Tests/verification: 43 JUnit tests pass (`AutoReframeTest`, `SfxSchedulerTest`, expanded `RenderCommandBuilderTest`/`StudioEditConfigTest`); `mvn test` + package pass. `tests/studio-smoke.mjs` passed in Chromium desktop and emulated iPhone 13 (upload + SRT -> review -> suggestions -> wrapped clips -> native render + downloads). Dark-mode and mobile screenshots inspected; API render with synthetic tracking cache verified continuous crop filter execution, and split + full-screen image B-roll + PiP video B-roll + punchy SFX rendered successfully (frames inspected). Local machine lacks `cv2` (OpenCV) so real face/webcam detection falls back to center/default; the graceful fallback was exercised.

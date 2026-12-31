@@ -21,15 +21,15 @@ Legend: **Done** = implemented; **W** = wrapped Clipmint editor; **N** = native 
 | Caption translation (10 languages + revert) | N | Done (native Studio captions tab) | `AiStudioService.translate`, `/translate` |
 | SRT captions export | N (+W) | Done | native render `/api/renders/{id}/srt`; wrapped SRT button |
 | Elements: titles/text/pills/lower thirds/badges/comment/subscribe/shapes | W + N | Done (drawtext/drawbox native; full canvas in wrapped) | `RenderCommandBuilder`, `studio/app.js` |
-| B-roll images/videos, PiP, Ken Burns | W + N | Partial (image/video overlay + sizing native; Ken Burns zoom not automated) | overlays UI + builder |
+| B-roll images/videos, PiP, Ken Burns | W + N | Done (native: full-screen cutaway or PiP, image Ken Burns via zoompan, video gentle zoom/pan via scale+crop, timed to overlay start) | overlays UI + `RenderCommandBuilder` |
 | Timeline: split, delete, drag trim, speed 0.5-3x, volume, undo/redo | W + N | Done (wrapped full drag/undo; native piece editor/split/speed/volume; native keyboard S impl via wrapped) | wrapped timeline, native layout tab, `RenderCommandBuilder` |
 | Smart edits: pause/filler cuts, zoom styles | W + N | Partial (pause/filler removal native; zoom punch-ins native only via transition/zoom style) | `RenderService.buildEffectivePieces`, `zoomStyle` |
-| Sound effects (subtle/punchy/off) | W + N | Partial (wrapped full; native synthesized hook pop + level setting) | `SfxLibrary`, builder |
+| Sound effects (subtle/punchy/off) | W + N | Done (wrapped full; native schedules pop/ding/whoosh/impact at hook, keyword hits, piece starts and beat points) | `SfxScheduler`, `SfxLibrary`, builder |
 | Hook title + progress bar | W + N | Done | ASS hook style + drawbox progress |
 | Look: 8 presets + bri/con/sat/vignette/grain/bars | W + N | Done | `StudioEditConfig.LOOK_PRESETS`, builder eq/colorbalance/vignette/noise/drawbox |
 | Transitions at cuts (zoom/flash/whip/glitch/dip) | W + N | Done (xfade mapping native; full canvas in wrapped) | builder `XFADE` |
-| Aspect 9:16 / 1:1 / 16:9 + auto-reframe face tracking | W + N | Done (MediaPipe wrapped; OpenCV optional native with center-crop fallback; native uses per-clip average crop) | `FaceTrackService`, `track_faces.py` |
-| Gaming split layout (manual boxes, ratio, top/bottom) | W + N | Partial (native split with cam/game boxes + ratio + top/bottom; manual box drawing UI only in wrapped) | builder split layout |
+| Aspect 9:16 / 1:1 / 16:9 + auto-reframe face tracking | W + N | Done (MediaPipe wrapped; native continuous per-frame keyframed crop expressions from optional OpenCV tracking, center fallback) | `FaceTrackService`, `AutoReframe`, `track_faces.py` |
+| Gaming split layout (manual boxes, ratio, top/bottom) | W + N | Done (native auto corner-webcam/two-speaker detection, manual normalized boxes + detect/apply UI, 50/50, 40/60, 30/70 presets, facecam top/bottom, gameplay up/down; full canvas drawing in wrapped) | `AutoReframe`, `/api/jobs/{id}/tracking`, native Layout tab |
 | Brand kits (logo, pos/size/opacity, CTA, saved profiles) | N + W | Done | `BrandKit`, `/api/brand-kits`, native Brand/Audio tabs |
 | Audio: voice enhance + music + auto-ducking | W + N | Done | highpass/acompressor/loudnorm + sidechaincompress |
 | AI Coach (tips, 3 hooks, trim, platform copy) | N | Done | `AiStudioService.coach`, native Coach tab |
@@ -40,5 +40,5 @@ Legend: **Done** = implemented; **W** = wrapped Clipmint editor; **N** = native 
 | Keyboard shortcuts | W + N | Partial (wrapped full; native Space play via video controls only) | wrapped editor |
 | Persistent transcripts/edits | Have | Done | SQLite |
 | Cloud AI providers (Groq/Gemini/Claude/etc.) | Skip | Not used | OVC local LLM via `LlmClient` (Ollama/Bionic) |
-| Playwright smoke + CI | N | Done (script/fixture/workflow added; not executed locally) | `tests/`, `.github/workflows/studio-smoke.yml` |
+| Playwright smoke + CI | N | Done (verified locally in Chromium desktop + iPhone 13 emulation on 2026-12-30; CI workflow runs too) | `tests/`, `.github/workflows/studio-smoke.yml` |
 | UI motion polish | Optional | Not ported | out of parity scope |

@@ -13,6 +13,8 @@ import com.openvideoclipper.service.StudioService;
 import com.openvideoclipper.service.SubtitleImportService;
 import com.openvideoclipper.service.VideoService;
 import com.openvideoclipper.service.YtDlpImportService;
+import com.openvideoclipper.service.studio.AutoReframe;
+import com.openvideoclipper.service.studio.FaceTrackService;
 import com.openvideoclipper.service.studio.RenderService;
 import io.quarkus.qute.Location;
 import io.quarkus.qute.Template;
@@ -62,6 +64,9 @@ public class StudioController {
 
     @Inject
     RenderService renderService;
+
+    @Inject
+    FaceTrackService faceTrackService;
 
     @Inject
     AiStudioService aiStudioService;
@@ -521,6 +526,54 @@ public class StudioController {
             error("[StudioController] Regenerate failed: " + e.getMessage(), e);
             return Response.serverError().entity(Map.of("error", "Regenerate failed")).build();
         }
+    }
+
+    // ─── Face/webcam tracking info (auto-reframe + split layout) ─────────
+
+    @GET
+    @Path("api/jobs/{id}/tracking")
+    @Produces(MediaType.APPLICATION_JSON)
+    public Response trackingInfo(@PathParam("id") UUID id) {
+        VideoJob job = videoService.getJob(id);
+        if (job == null) return Response.status(Response.Status.NOT_FOUND).entity(Map.of("error", "Job not found")).build();
+        if (job.getFilePath() == null || job.getFilePath().isBlank()
+                || !Files.exists(java.nio.file.Paths.get(job.getFilePath()))) {
+            return Response.ok(Map.of("source", "unavailable", "samples", List.of(), "webcamBox", Map.of())).build();
+        }
+        FaceTrackService.TrackResult result = faceTrackService.track(id, java.nio.file.Paths.get(job.getFilePath()));
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("source", result.source());
+        out.put("sampleCount", result.samples().size());
+        // Send a compact preview subset for the UI
+        List<Map<String, Object>> samples = new ArrayList<>();
+        int step = Math.max(1, result.samples().size() / 80);
+        for (int i = 0; i < result.samples().size(); i += step) {
+            FaceTrackService.Sample s = result.samples().get(i);
+            Map<String, Object> sm = new LinkedHashMap<>();
+            sm.put("t", s.t());
+            sm.put("x", s.x());
+            sm.put("y", s.y());
+            sm.put("confidence", s.confidence());
+            samples.add(sm);
+        }
+        out.put("samples", samples);
+        Map<String, Object> wb = new LinkedHashMap<>();
+        if (result.webcamBox() != null) {
+            wb.put("x", result.webcamBox().x());
+            wb.put("y", result.webcamBox().y());
+            wb.put("w", result.webcamBox().w());
+            wb.put("h", result.webcamBox().h());
+        }
+        out.put("webcamBox", wb);
+        // Suggested split boxes from tracking (two-speaker / webcam / face)
+        com.openvideoclipper.service.studio.StudioEditConfig cfg = new com.openvideoclipper.service.studio.StudioEditConfig();
+        AutoReframe.SplitBoxes boxes = AutoReframe.splitBoxes(result, cfg);
+        out.put("splitBoxes", Map.of(
+            "source", boxes.source(),
+            "cam", Map.of("x", boxes.cam().x(), "y", boxes.cam().y(), "w", boxes.cam().w(), "h", boxes.cam().h()),
+            "game", Map.of("x", boxes.game().x(), "y", boxes.game().y(), "w", boxes.game().w(), "h", boxes.game().h())
+        ));
+        return Response.ok(out).build();
     }
 
     // ─── Inputs: yt-dlp link import + subtitle import ──────

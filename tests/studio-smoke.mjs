@@ -14,6 +14,9 @@ const engine = process.argv[3] || 'chromium';
 const device = process.argv[4];
 const fixture = path.resolve(process.env.OVC_FIXTURE || path.join(__dirname, 'fixture.mp4'));
 const subtitles = path.resolve(process.env.OVC_SUBTITLES || path.join(__dirname, 'fixture.srt'));
+const shotDir = path.resolve(process.env.SMOKE_SCREENSHOT_DIR || __dirname);
+fs.mkdirSync(shotDir, { recursive: true });
+const shotPath = (name) => path.join(shotDir, 'studio-smoke-' + name + '.png');
 
 const browser = await { chromium, firefox, webkit }[engine].launch(engine === 'chromium' ? { args: ['--autoplay-policy=no-user-gesture-required'] } : {});
 const ctx = await browser.newContext(device ? { ...devices[device] } : { viewport: { width: 1400, height: 900 } });
@@ -54,7 +57,7 @@ try {
 
   // 2. Upload fixture + SRT subtitles (skips transcription)
   await page.goto(base + '/upload', { waitUntil: 'load' });
-  await page.setInputFiles('#file', fixture);
+  await page.setInputFiles('#file-input', fixture);
   await page.setInputFiles('#subtitles-input', subtitles);
   await Promise.all([
     page.waitForURL(/\/job\/[0-9a-f-]{36}$/i, { timeout: 60000 }),
@@ -79,12 +82,13 @@ try {
   await frame.locator('#results').waitFor({ state: 'visible', timeout: 30000 });
   await frame.locator('.clip').first().waitFor({ state: 'visible', timeout: 30000 });
   console.log('wrapped studio clips:', await frame.locator('.clip').count());
-  await page.screenshot({ path: process.env.SMOKE_SCREENSHOT || 'studio-smoke-wrapped.png' });
+  await page.screenshot({ path: shotPath('wrapped') });
 
   // 5. Native Studio: edit + native FFmpeg render + download
   await page.goto(base + '/job/' + jobId + '/studio/native', { waitUntil: 'load' });
   await page.waitForSelector('#native-studio .ns-toolbar', { timeout: 30000 });
-  await page.waitForSelector('#ns-clip-select option', { timeout: 30000 });
+  await page.waitForSelector('#ns-clip-select', { state: 'visible', timeout: 30000 });
+  if ((await page.locator('#ns-clip-select option').count()) < 1) throw new Error('native studio has no clip options');
   await page.click('#ns-tabs button[data-tab="elements"]');
   await page.waitForSelector('[data-bind="hookText"]', { timeout: 15000 });
   await page.fill('[data-bind="hookText"]', 'Smoke test hook');
@@ -100,7 +104,7 @@ try {
   const dlResp = await page.request.get(base + dl);
   if (!dlResp.ok()) throw new Error('download failed: ' + dlResp.status());
   console.log('render downloaded bytes:', (await dlResp.body()).length);
-  await page.screenshot({ path: process.env.SMOKE_SCREENSHOT || 'studio-smoke-native.png' });
+  await page.screenshot({ path: shotPath('native') });
 
   // 6. Existing pages still render
   for (const p of ['/job/' + jobId + '/timeline', '/job/' + jobId + '/moments', '/settings']) {
@@ -111,7 +115,7 @@ try {
   why = 'PASS';
 } catch (e) {
   why = String(e && e.message ? e.message : e).split('\n')[0];
-  try { await page.screenshot({ path: process.env.SMOKE_SCREENSHOT || 'studio-smoke-fail.png' }); } catch {}
+  try { await page.screenshot({ path: shotPath('fail') }); } catch {}
 }
 console.log(ok ? 'PASS' : 'FAIL', engine, device || 'desktop', '-', why);
 if (errors.length) console.log('page errors:', errors.slice(0, 12));

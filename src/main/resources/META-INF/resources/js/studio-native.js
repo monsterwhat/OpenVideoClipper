@@ -517,13 +517,70 @@
         capEl.style.fontWeight = (c.template === 'marker' || c.template === 'neon') ? '600' : '900';
       }
     }
-    // simple text overlays
+    // overlays: text + shapes + media (images/video with full-screen or PiP)
     var ovLayer = $('ns-overlay-layer');
     if (ovLayer) {
-      ovLayer.innerHTML = '';
+      // Keep media elements cached so videos/images don't reload every timeupdate
+      if (!S.mediaOverlayEls) S.mediaOverlayEls = {};
+      var activeMedia = {};
+      (c.overlays || []).forEach(function (ov, oi) {
+        if (!/^(image|video|broll|logo)/.test(ov.type || '')) return;
+        if (outT < (ov.start || 0) || outT > (ov.end == null ? total : ov.end)) return;
+        var asset = (S.boot.assets || []).find(function (a) { return a.id === ov.assetId; });
+        if (!asset) return;
+        var isImage = /\.(png|jpe?g|webp|gif|bmp)$/i.test(asset.filename || '');
+        var key = 'm' + oi + '_' + asset.id;
+        activeMedia[key] = true;
+        var el = S.mediaOverlayEls[key];
+        if (!el) {
+          el = document.createElement(isImage ? 'img' : 'video');
+          if (isImage) el.src = asset.url;
+          else { el.src = asset.url; el.muted = true; el.loop = true; el.playsInline = true; el.autoplay = true; }
+          el.style.position = 'absolute';
+          el.style.zIndex = ov.fullscreen ? '4' : '3';
+          el.style.borderRadius = '8px';
+          el.style.boxShadow = '0 4px 16px #0008';
+          ovLayer.appendChild(el);
+          S.mediaOverlayEls[key] = el;
+        }
+        el.style.display = 'block';
+        if (ov.fullscreen) {
+          el.style.left = '0'; el.style.top = '0'; el.style.width = '100%'; el.style.height = '100%';
+          el.style.objectFit = 'cover';
+        } else {
+          var pct = Number(ov.sizePct) >= 20 ? Number(ov.sizePct) : 45;
+          el.style.width = pct + '%';
+          el.style.height = 'auto';
+          el.style.left = (Number(ov.xPct) || 50) + '%';
+          el.style.top = (Number(ov.yPct) || 20) + '%';
+          el.style.transform = 'translate(-50%, 0)';
+          el.style.objectFit = 'cover';
+        }
+      });
+      Object.keys(S.mediaOverlayEls).forEach(function (k) {
+        if (!activeMedia[k]) S.mediaOverlayEls[k].style.display = 'none';
+      });
+      // Remove text/shape children (media elements are cached separately)
+      Array.prototype.slice.call(ovLayer.children).forEach(function (ch) {
+        if (ch.tagName !== 'IMG' && ch.tagName !== 'VIDEO') ch.remove();
+      });
       (c.overlays || []).forEach(function (ov) {
         if (outT < (ov.start || 0) || outT > (ov.end == null ? total : ov.end)) return;
-        if (ov.type && /^(image|video|broll|logo|box|circle|arrow)/.test(ov.type)) return;
+        if (ov.type && /^(image|video|broll|logo)/.test(ov.type)) return;
+        if (ov.type && /^(box|circle|arrow|underline)$/.test(ov.type)) {
+          var box = document.createElement('div');
+          box.style.position = 'absolute';
+          box.style.left = (Number(ov.xPct) || 50) + '%';
+          box.style.top = (Number(ov.yPct) || 30) + '%';
+          box.style.width = '26%';
+          box.style.height = '14%';
+          box.style.transform = 'translate(-50%, 0)';
+          if (ov.type === 'circle') box.style.borderRadius = '50%';
+          box.style.border = '4px solid ' + (ov.color || '#ffd600');
+          box.style.background = ov.type === 'box' || ov.type === 'underline' ? 'transparent' : 'transparent';
+          ovLayer.appendChild(box);
+          return;
+        }
         var d = document.createElement('div');
         d.style.position = 'absolute';
         d.style.left = (ov.xPct == null ? 50 : ov.xPct) + '%';
@@ -606,9 +663,25 @@
         '<div class="column"><label class="label is-small">Zoom style</label><div class="select is-small is-fullwidth"><select data-bind="zoomStyle">' +
         ['smart', 'punch', 'off'].map(function (x) { return option(x, x, c.zoomStyle); }).join('') + '</select></div></div></div>' +
         rangeRow('Manual zoom %', 'zoom', 100, 200, 5, c.zoom, '%') +
-        '<div class="columns is-variable is-2"><div class="column"><label class="label is-small">Split: facecam position</label><div class="select is-small is-fullwidth"><select data-bind="camTop">' +
-        option('top', 'Facecam on top', c.splitCamTop ? 'top' : 'bottom') + option('bottom', 'Facecam on bottom', c.splitCamTop ? 'top' : 'bottom') + '</select></div></div>' +
-        '<div class="column"><label class="label is-small">Split ratio</label><input class="input is-small" type="number" data-bind="camSplitPct" value="' + esc(c.camSplitPct) + '" min="30" max="80"> <span class="help">top % (' + c.camSplitPct + '/100)</span></div></div>' +
+        '<h4 class="title is-6 mt-3">Split-screen / gaming layout</h4>' +
+        '<div class="buttons are-small mb-2">' +
+        [50, 40, 30].map(function (p) { return '<button class="button is-small ' + (Number(c.camSplitPct) === p ? 'is-info' : 'is-light') + '" data-action="split-preset" data-value="' + p + '">' + p + '/' + (100 - p) + '</button>'; }).join('') +
+        '</div>' +
+        '<div class="columns is-variable is-2"><div class="column"><label class="label is-small">Facecam position</label><div class="select is-small is-fullwidth"><select data-bind="camTop">' +
+        option('top', 'Facecam top (gameplay down)', c.splitCamTop ? 'top' : 'bottom') + option('bottom', 'Facecam bottom (gameplay up)', c.splitCamTop ? 'top' : 'bottom') + '</select></div></div>' +
+        '<div class="column"><label class="label is-small">Top panel % (manual)</label><input class="input is-small" type="number" data-bind="camSplitPct" value="' + esc(c.camSplitPct) + '" min="30" max="80"></div></div>' +
+        '<div class="field"><label class="label is-small">Facecam box (normalized x, y, w, h — leave empty for auto/tracked)</label>' +
+        '<div class="columns is-variable is-1 is-mobile is-multiline">' +
+        ['x', 'y', 'w', 'h'].map(function (k) { return '<div class="column is-3"><input class="input is-small" type="number" step="0.01" min="0" max="1" data-box="cam" data-key="' + k + '" placeholder="' + k + '" value="' + esc(c.camBox && c.camBox[k] != null ? c.camBox[k] : '') + '"></div>'; }).join('') +
+        '</div></div>' +
+        '<div class="field"><label class="label is-small">Gameplay box (normalized x, y, w, h — leave empty for auto)</label>' +
+        '<div class="columns is-variable is-1 is-mobile is-multiline">' +
+        ['x', 'y', 'w', 'h'].map(function (k) { return '<div class="column is-3"><input class="input is-small" type="number" step="0.01" min="0" max="1" data-box="game" data-key="' + k + '" placeholder="' + k + '" value="' + esc(c.gameBox && c.gameBox[k] != null ? c.gameBox[k] : '') + '"></div>'; }).join('') +
+        '</div></div>' +
+        '<div class="buttons are-small"><button class="button is-small is-info is-light" data-action="detect-tracking">Detect faces / webcam</button>' +
+        '<button class="button is-small is-light" data-action="apply-detected-boxes">Use detected boxes</button>' +
+        '<button class="button is-small is-light" data-action="clear-boxes">Auto boxes</button></div>' +
+        '<p class="help" id="ns-tracking-note">Auto mode uses tracked faces (two-speaker split), a detected corner webcam, or defaults.</p>' +
         '<div class="columns is-variable is-2"><div class="column"><label class="label is-small">Trim start (s)</label><input class="input is-small" type="number" step="0.1" data-bind="start" value="' + esc(c.start) + '"></div>' +
         '<div class="column"><label class="label is-small">Trim end (s)</label><input class="input is-small" type="number" step="0.1" data-bind="end" value="' + esc(c.end) + '"></div></div>' +
         '<h3 class="title is-6 mt-3">Timeline pieces</h3><table class="table is-narrow is-fullwidth is-size-7"><thead><tr><th>Start</th><th>End</th><th>Speed</th><th>Volume</th><th></th></tr></thead><tbody>' + pieceRows + '</tbody></table>' +
@@ -655,6 +728,12 @@
           var assets = (S.boot.assets || []).filter(function (a) { return a.kind === 'broll' || a.kind === 'logo'; });
           mediaSel = '<select class="select is-small" data-overlay-asset="' + i + '">' + option('', '-- asset --', o.assetId) + assets.map(function (a) { return option(a.id, a.filename, o.assetId); }).join('') + '</select>';
         }
+        var mediaRow = /^(image|video|broll|logo)/.test(o.type || '')
+          ? '<div class="is-flex is-align-items-center" style="gap:10px;margin-top:4px;">' +
+            '<label class="checkbox"><input type="checkbox" data-overlay-field="fullscreen" data-index="' + i + '"' + (o.fullscreen ? ' checked' : '') + '> full-screen cutaway</label>' +
+            '<label class="checkbox"><input type="checkbox" data-overlay-field="motion" data-index="' + i + '"' + (o.motion !== 'none' ? ' checked' : '') + '> Ken Burns / gentle zoom</label>' +
+            '</div>'
+          : '';
         return '<div class="box is-size-7" style="padding:8px;margin-bottom:8px;">' +
           '<div class="columns is-variable is-1 is-mobile"><div class="column"><input class="input is-small" data-overlay-field="text" data-index="' + i + '" value="' + esc(o.text || '') + '" placeholder="Text"></div>' +
           '<div class="column is-2"><button class="button is-small is-danger is-light" data-action="remove-overlay" data-index="' + i + '">x</button></div></div>' +
@@ -664,7 +743,7 @@
           '<div class="column"><input class="input is-small" type="number" data-overlay-field="yPct" data-index="' + i + '" value="' + esc(o.yPct == null ? 20 : o.yPct) + '" title="Y %"></div>' +
           '<div class="column"><input class="input is-small" type="number" data-overlay-field="sizePct" data-index="' + i + '" value="' + esc(o.sizePct == null ? 5 : o.sizePct) + '" title="Size %"></div>' +
           '<div class="column is-1"><input type="color" data-overlay-field="color" data-index="' + i + '" value="' + esc(o.color || '#ffffff') + '" title="Color"></div></div>' +
-          mediaSel + '</div>';
+          mediaSel + mediaRow + '</div>';
       }).join('');
       html =
         checkboxRow('Hook title (first 3s)', 'hook', c.hook) +
@@ -674,8 +753,9 @@
         ['subtle', 'punchy', 'off'].map(function (x) { return option(x, x, c.sfxLevel); }).join('') + '</select></div></div>' +
         '<hr><h3 class="title is-6">Overlays / elements</h3>' +
         '<div class="buttons are-small">' +
-        ['title', 'text', 'pill', 'lowerthird', 'badge', 'comment', 'subscribe', 'box', 'circle', 'broll'].map(function (t) {
-          return '<button class="button is-small is-light" data-action="add-overlay" data-type="' + t + '">+ ' + t + '</button>';
+        ['title', 'text', 'pill', 'lowerthird', 'badge', 'comment', 'subscribe', 'box', 'circle', 'broll', 'brollfull'].map(function (t) {
+          var label = t === 'brollfull' ? 'broll full-screen' : t;
+          return '<button class="button is-small is-light" data-action="add-overlay" data-type="' + t + '">+ ' + label + '</button>';
         }).join('') + '</div>' +
         '<div class="field"><label class="label is-small">Upload B-roll / image</label><div class="field has-addons"><div class="control"><input type="file" id="ns-broll-file" accept="image/*,video/*"></div><div class="control"><button class="button is-small is-info is-light" data-action="upload-broll">Upload</button></div></div></div>' +
         (ovRows || '<p class="has-text-grey is-size-7">No overlays yet.</p>');
@@ -761,6 +841,7 @@
       else if (t.dataset.list) { applyList(t); }
       else if (t.dataset.wordEdit != null) { applyWordEdit(t); }
       else if (t.dataset.overlayField) { applyOverlayField(t); }
+      else if (t.dataset.box) { applyBoxField(t); }
       else if (t.id === 'ns-transcript-search') { filterTranscript(t.value); }
     });
     S.panel.addEventListener('change', function (ev) {
@@ -823,9 +904,29 @@
     var ov = S.cfg.overlays[idx];
     if (!ov) return;
     var f = el.dataset.overlayField;
+    if (f === 'fullscreen') { ov.fullscreen = !!el.checked; scheduleSave(); onVideoTime(); return; }
+    if (f === 'motion') { ov.motion = el.checked ? 'kenburns' : 'none'; scheduleSave(); onVideoTime(); return; }
     var v = el.value;
     if (['start', 'end', 'xPct', 'yPct', 'sizePct'].indexOf(f) >= 0) v = Number(v) || 0;
     ov[f] = v;
+    scheduleSave(); onVideoTime();
+  }
+
+  function applyBoxField(el) {
+    var which = el.dataset.box === 'game' ? 'gameBox' : 'camBox';
+    var panel = S.panel;
+    var vals = {};
+    var complete = true;
+    ['x', 'y', 'w', 'h'].forEach(function (k) {
+      var inp = panel.querySelector('[data-box="' + el.dataset.box + '"][data-key="' + k + '"]');
+      var raw = inp ? inp.value.trim() : '';
+      if (raw === '') { complete = false; } else {
+        var n = Number(raw);
+        if (!isFinite(n)) complete = false;
+        vals[k] = clamp(n, 0, 1);
+      }
+    });
+    S.cfg[which] = complete ? vals : null;
     scheduleSave(); onVideoTime();
   }
 
@@ -904,6 +1005,46 @@
       renderPanel(); scheduleSave(); onVideoTime(); return;
     }
     if (action === 'reset-pieces') { c.pieces = []; renderPanel(); scheduleSave(); onVideoTime(); return; }
+    if (action === 'split-preset') {
+      c.camSplitPct = Number(btn.dataset.value) || 50;
+      renderPanel(); scheduleSave(); onVideoTime(); return;
+    }
+    if (action === 'detect-tracking') {
+      btn.disabled = true;
+      var note = $('ns-tracking-note');
+      if (note) note.textContent = 'Scanning video for faces/webcam (first run may take a moment)...';
+      api('/api/jobs/' + jobId + '/tracking').then(function(res) {
+        S.tracking = res;
+        if (note) {
+          var wb = res.webcamBox && res.webcamBox.w ? ' webcam box detected.' : '';
+          note.textContent = 'Tracking: ' + (res.source || 'unknown') + ' · ' + (res.sampleCount || 0)
+            + ' samples' + wb + (res.splitBoxes ? ' · suggested split: ' + res.splitBoxes.source : '');
+        }
+        btn.disabled = false;
+        toast('Face/webcam tracking complete', 'success');
+      }).catch(function(e) {
+        if (note) note.textContent = 'Tracking unavailable: ' + e.message + ' (using center crop fallback)';
+        btn.disabled = false;
+      });
+      return;
+    }
+    if (action === 'apply-detected-boxes') {
+      function applyRes(res) {
+        if (!res || !res.splitBoxes) return toast('Nothing detected', 'warning');
+        c.camBox = res.splitBoxes.cam || null;
+        c.gameBox = res.splitBoxes.game || null;
+        renderPanel(); scheduleSave(); onVideoTime();
+        toast('Using ' + (res.splitBoxes.source || 'tracked') + ' boxes', 'success');
+      }
+      if (S.tracking) applyRes(S.tracking);
+      else api('/api/jobs/' + jobId + '/tracking').then(function(res) { S.tracking = res; applyRes(res); })
+        .catch(function(e) { toast('Tracking unavailable: ' + e.message, 'danger'); });
+      return;
+    }
+    if (action === 'clear-boxes') {
+      c.camBox = null; c.gameBox = null; renderPanel(); scheduleSave(); onVideoTime();
+      toast('Using automatic/tracked boxes', 'success'); return;
+    }
     if (action === 'add-overlay') {
       var type = btn.dataset.type || 'text';
       var defaults = {
@@ -916,10 +1057,12 @@
         subscribe: { text: 'Subscribe', sizePct: 6, yPct: 84, end: 4, background: '#ff0000', color: '#ffffff' },
         box: { text: '', sizePct: 5, yPct: 40, xPct: 50, end: 4, color: '#ffd600' },
         circle: { text: '', sizePct: 5, yPct: 40, xPct: 50, end: 4, color: '#ffd600' },
-        broll: { text: '', sizePct: 100, yPct: 0, xPct: 50, start: 0, end: Math.min(4, c.end - c.start), color: '#ffffff' }
+        broll: { text: '', sizePct: 42, yPct: 62, xPct: 72, fullscreen: false, motion: 'kenburns', start: 0, end: Math.min(4, c.end - c.start), color: '#ffffff' },
+        brollfull: { text: '', sizePct: 100, yPct: 0, xPct: 50, fullscreen: true, motion: 'kenburns', start: 0, end: Math.min(4, c.end - c.start), color: '#ffffff' }
       }[type] || {};
+      var finalType = type === 'brollfull' ? 'broll' : type;
       c.overlays = c.overlays || [];
-      c.overlays.push(Object.assign({ type: type, start: 0, xPct: 50, yPct: 20, sizePct: 5, color: '#ffffff' }, defaults));
+      c.overlays.push(Object.assign({ type: finalType, start: 0, xPct: 50, yPct: 20, sizePct: 5, color: '#ffffff', fullscreen: false, motion: 'kenburns' }, defaults));
       renderPanel(); scheduleSave(); onVideoTime(); return;
     }
     if (action === 'remove-overlay') {
@@ -936,9 +1079,18 @@
         S.boot.assets.push(asset);
         if (kind === 'music') { c.musicAssetId = asset.id; c.music = true; }
         else if (kind === 'logo') { c.logoAssetId = asset.id; }
-        else if (c.overlays && c.overlays.length) {
+        else {
+          c.overlays = c.overlays || [];
           var lastOv = c.overlays.find(function (o) { return /^(broll|image|video)/.test(o.type) && !o.assetId; });
-          if (lastOv) lastOv.assetId = asset.id;
+          if (lastOv) {
+            lastOv.assetId = asset.id;
+          } else {
+            c.overlays.push({
+              type: 'broll', assetId: asset.id, text: '', color: '#ffffff',
+              start: 0, end: Math.min(4, Math.max(1, c.end - c.start)),
+              xPct: 72, yPct: 62, sizePct: 42, fullscreen: false, motion: 'kenburns'
+            });
+          }
         }
         renderPanel(); scheduleSave(); onVideoTime(); toast('Asset uploaded', 'success');
       });

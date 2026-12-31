@@ -126,16 +126,80 @@ class RenderCommandBuilderTest {
         in.cfg.music = true;
         in.cfg.musicVolume = 25;
         in.musicFile = java.nio.file.Files.createTempFile("ovc-music", ".wav");
-        in.hookSfxFile = java.nio.file.Files.createTempFile("ovc-sfx", ".wav");
+        java.nio.file.Path sfx = java.nio.file.Files.createTempFile("ovc-sfx", ".wav");
+        in.sfxFiles.put("pop", sfx);
+        in.sfxCues = List.of(new SfxScheduler.Cue("pop", 1.0, 0.5), new SfxScheduler.Cue("pop", 3.0, 0.5));
         try {
             RenderCommandBuilder.Plan plan = RenderCommandBuilder.build(in);
             String f = plan.filterScript();
             assertTrue(f.contains("sidechaincompress"));
             assertTrue(f.contains("amix=inputs=2"));
             assertTrue(f.contains("volume=0.25"));
+            assertTrue(f.contains("adelay=1000|1000"));
+            assertTrue(f.contains("adelay=3000|3000"));
+            assertTrue(f.contains("amix=inputs=3"));
         } finally {
             java.nio.file.Files.deleteIfExists(in.musicFile);
-            java.nio.file.Files.deleteIfExists(in.hookSfxFile);
+            java.nio.file.Files.deleteIfExists(sfx);
+        }
+    }
+
+    @Test
+    void cropKeyframesProducePiecewiseExpression() {
+        RenderCommandBuilder.Input in = baseInput();
+        in.cropKeyframes = List.of(
+            new AutoReframe.CropKeyframe(0.0, 0.2, 0.5),
+            new AutoReframe.CropKeyframe(4.0, 0.8, 0.5),
+            new AutoReframe.CropKeyframe(10.0, 0.5, 0.6));
+        RenderCommandBuilder.Plan plan = RenderCommandBuilder.build(in);
+        String f = plan.filterScript();
+        assertTrue(f.contains("crop=1080:1920:'(in_w-out_w)*max(0,min(1,if(lt(t,4)"), f);
+        assertTrue(f.contains("if(lt(t,10)"), f);
+        assertTrue(f.contains(":'(in_h-out_h)*max(0,min(1,if(lt(t,4)"), f);
+    }
+
+    @Test
+    void staticCropFallbackWhenNoKeyframes() {
+        RenderCommandBuilder.Input in = baseInput();
+        in.cropLeftFraction = 0.3;
+        RenderCommandBuilder.Plan plan = RenderCommandBuilder.build(in);
+        assertTrue(plan.filterScript().contains("crop=1080:1920:'(in_w-out_w)*0.3':'(in_h-out_h)*0.5'"));
+        assertEquals("0.5", RenderCommandBuilder.cropAxisExpr(List.of(), 0.5, true));
+        assertEquals("0.25", RenderCommandBuilder.cropAxisExpr(
+            List.of(new AutoReframe.CropKeyframe(0, 0.25, 0.25)), 0.5, true));
+    }
+
+    @Test
+    void brollFullscreenKenBurnsAndVideoMotion() {
+        RenderCommandBuilder.Input in = baseInput();
+        com.openvideoclipper.service.studio.StudioEditConfig.Overlay img = new com.openvideoclipper.service.studio.StudioEditConfig.Overlay();
+        img.type = "broll"; img.text = ""; img.start = 1; img.end = 4; img.assetId = "a1";
+        img.fullscreen = true; img.motion = "kenburns"; img.sizePct = 100;
+        com.openvideoclipper.service.studio.StudioEditConfig.Overlay vid = new com.openvideoclipper.service.studio.StudioEditConfig.Overlay();
+        vid.type = "broll"; vid.text = ""; vid.start = 5; vid.end = 8; vid.assetId = "v1";
+        vid.fullscreen = false; vid.motion = "kenburns"; vid.sizePct = 40; vid.xPct = 70; vid.yPct = 15;
+        in.cfg.overlays = List.of(img, vid);
+        java.nio.file.Path imgFile = java.nio.file.Paths.get("tests/fixture.mp4"); // existence only; type checked by ext below
+        // Use temp image/video paths that exist with image/video extensions
+        try {
+            java.nio.file.Path tmpImg = java.nio.file.Files.createTempFile("ovc-broll", ".png");
+            java.nio.file.Path tmpVid = java.nio.file.Files.createTempFile("ovc-broll", ".mp4");
+            in.assets.put("a1", tmpImg);
+            in.assets.put("v1", tmpVid);
+            in.assetDimensions.put("a1", new int[]{800, 600});
+            RenderCommandBuilder.Plan plan = RenderCommandBuilder.build(in);
+            String f = plan.filterScript();
+            assertTrue(f.contains("zoompan=z='min(zoom+0.0010,1.16)'"), f);
+            assertTrue(f.contains("s=1080x1920"), f);
+            assertTrue(f.contains("setpts=PTS+1/TB[ov"), f);
+            assertTrue(f.contains("sin(t/4)"), f);
+            assertTrue(f.contains("setpts=PTS+5/TB[ov"), f);
+            assertTrue(f.contains("overlay=x=0:y=0:enable='between(t,1,4)'"), f);
+            assertTrue(f.contains("eof_action=pass"), f);
+            java.nio.file.Files.deleteIfExists(tmpImg);
+            java.nio.file.Files.deleteIfExists(tmpVid);
+        } catch (Exception e) {
+            fail(e);
         }
     }
 

@@ -10,6 +10,34 @@
   var wantClip = params.get('clip');
   var SAVE_DEBOUNCE_MS = 800;
 
+  // Follow the host OVC light/dark theme (the vendored editor has its own
+  // light-dark() palette and otherwise follows the OS preference only).
+  function syncHostTheme() {
+    try {
+      var theme = null;
+      if (window.parent && window.parent !== window && window.parent.document
+          && window.parent.document.documentElement) {
+        theme = window.parent.document.documentElement.getAttribute('data-theme');
+      }
+      if (!theme) theme = window.localStorage.getItem('ovc-theme');
+      if (theme === 'dark' || theme === 'light') {
+        document.documentElement.setAttribute('data-theme', theme);
+      }
+    } catch (e) {
+      console.warn('[ovc-bridge] theme sync unavailable:', e);
+    }
+  }
+  syncHostTheme();
+  try {
+    if (window.parent && window.parent !== window && window.parent.document
+        && window.parent.document.documentElement) {
+      new MutationObserver(syncHostTheme).observe(window.parent.document.documentElement,
+        { attributes: true, attributeFilter: ['data-theme'] });
+    }
+  } catch (e) {
+    console.warn('[ovc-bridge] theme observer unavailable:', e);
+  }
+
   function banner(text, kind) {
     var el = document.createElement('div');
     el.style.cssText = 'position:fixed;left:50%;top:12px;transform:translateX(-50%);z-index:99999;'

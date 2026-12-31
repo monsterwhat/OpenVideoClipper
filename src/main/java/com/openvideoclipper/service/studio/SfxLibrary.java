@@ -28,8 +28,31 @@ public class SfxLibrary {
         return ensure("pop.wav", 0.10, 440.0, 980.0, false);
     }
 
+    public Path dingFile() {
+        return ensure("ding.wav", 0.34, 1320.0, 1180.0, false);
+    }
+
+    public Path whooshFile() {
+        return ensure("whoosh.wav", 0.20, 0, 0, true);
+    }
+
+    public Path impactFile() {
+        return ensure("impact.wav", 0.18, 130.0, 48.0, false);
+    }
+
+    /** Backwards-compatible alias for the swish/whoosh effect. */
     public Path swishFile() {
-        return ensure("swish.wav", 0.18, 0, 0, true);
+        return whooshFile();
+    }
+
+    public Path fileForType(String type) {
+        if (type == null) return popFile();
+        return switch (type.toLowerCase(java.util.Locale.ROOT)) {
+            case "ding" -> dingFile();
+            case "whoosh", "swish" -> whooshFile();
+            case "impact" -> impactFile();
+            default -> popFile();
+        };
     }
 
     private synchronized Path ensure(String name, double durationSec, double f0, double f1, boolean noise) {
@@ -53,10 +76,11 @@ public class SfxLibrary {
         int n = Math.max(1, (int) Math.round(durationSec * sampleRate));
         ByteBuffer pcm = ByteBuffer.allocate(n * 2).order(ByteOrder.LITTLE_ENDIAN);
         Random rnd = new Random(42);
+        double decay = durationSec > 0.25 ? 3.0 : 2.0;
         for (int i = 0; i < n; i++) {
             double t = i / (double) sampleRate;
             double p = i / (double) n;
-            double env = Math.pow(1 - p, 2.0);
+            double env = Math.pow(1 - p, decay);
             double sample;
             if (noise) {
                 double lp = 0;

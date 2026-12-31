@@ -329,23 +329,42 @@ public class RenderService {
             // Map words onto output timeline
             List<AssSubtitleBuilder.Word> mappedWords = mapWordsToOutput(words, effectivePieces);
 
-            // Face tracking (optional)
+            // Face tracking (optional): continuous per-frame crop track for reframe,
+            // plus split-screen boxes (manual > corner webcam > two-speaker clusters).
             String hookText = firstNonBlank(cfg.hookText, str(aiMap.get("hookText"), str(aiMap.get("hook_text"), title)));
             double cropLeft = 0.5;
             double cropTop = 0.5;
-            if (("auto".equals(cfg.layout) || "fill".equals(cfg.layout)) && W <= H) {
+            List<AutoReframe.CropKeyframe> cropKeyframes = List.of();
+            boolean splitLayout = "split".equals(cfg.layout);
+            double sourceAspect = sourceW / Math.max(1, sourceH);
+            double targetAspect = (double) W / Math.max(1, H);
+            boolean needsCrop = Math.abs(sourceAspect - targetAspect) > 0.01;
+            if (splitLayout || (("auto".equals(cfg.layout) || "fill".equals(cfg.layout)) && needsCrop)) {
                 progressByRender.put(renderId, 8);
                 stageByRender.put(renderId, "Tracking faces");
-                List<FaceTrackService.Sample> samples = faceTrackService.track(jobId, sourcePath);
-                if (!samples.isEmpty()) {
-                    double[] center = FaceTrackService.centerForWindow(samples, clipStart, clipEnd);
-                    double scale = Math.max(W / sourceW, H / sourceH);
-                    double scaledW = sourceW * scale;
-                    double scaledH = sourceH * scale;
-                    if (scaledW > W) cropLeft = clamp01((center[0] * scaledW - W / 2.0) / (scaledW - W));
-                    if (scaledH > H) cropTop = clamp01((center[1] * scaledH - H / 2.0) / (scaledH - H));
-                } else {
+                FaceTrackService.TrackResult track = faceTrackService.track(jobId, sourcePath);
+                if ("center".equals(track.source()) || track.source() == null) {
                     stageByRender.put(renderId, "Center crop (face tracking unavailable)");
+                }
+                if (splitLayout) {
+                    AutoReframe.SplitBoxes boxes = AutoReframe.splitBoxes(track, cfg);
+                    cfg.camBox = boxes.cam();
+                    cfg.gameBox = boxes.game();
+                    info("[RenderService] Split layout boxes source=" + boxes.source()
+                        + " cam=" + boxes.cam().x() + "," + boxes.cam().y() + "," + boxes.cam().w() + "," + boxes.cam().h()
+                        + " game=" + boxes.game().x() + "," + boxes.game().y() + "," + boxes.game().w() + "," + boxes.game().h());
+                } else if (track.hasSamples()) {
+                    List<AutoReframe.CropKeyframe> kf = AutoReframe.cropKeyframes(
+                        track.samples(), effectivePieces, sourceW, sourceH, W, H, 24);
+                    if (!kf.isEmpty()) {
+                        cropKeyframes = kf;
+                        // fallback static center = average of keyframes (used only if expr unsupported)
+                        double sl = 0, st = 0;
+                        for (AutoReframe.CropKeyframe k : kf) { sl += k.left(); st += k.top(); }
+                        cropLeft = clamp01(sl / kf.size());
+                        cropTop = clamp01(st / kf.size());
+                        stageByRender.put(renderId, "Tracked auto-reframe (" + kf.size() + " keyframes)");
+                    }
                 }
             }
 
@@ -408,10 +427,32 @@ public class RenderService {
             Files.writeString(workDir.resolve("captions.ass"), ass.ass(), StandardCharsets.UTF_8);
             Files.writeString(workDir.resolve("captions.srt"), ass.srt(), StandardCharsets.UTF_8);
 
-            // SFX
-            Path sfx = null;
-            if (!"off".equalsIgnoreCase(cfg.sfxLevel)) {
-                sfx = sfxLibrary.popFile();
+            // Scheduled SFX patterns (pop/ding/whoosh/impact)
+            Map<String, Path> sfxFiles = new HashMap<>();
+            Path pop = sfxLibrary.popFile();
+            Path ding = sfxLibrary.dingFile();
+            Path whoosh = sfxLibrary.whooshFile();
+            Path impact = sfxLibrary.impactFile();
+            if (pop != null) sfxFiles.put("pop", pop);
+            if (ding != null) sfxFiles.put("ding", ding);
+            if (whoosh != null) sfxFiles.put("whoosh", whoosh);
+            if (impact != null) sfxFiles.put("impact", impact);
+            List<SfxScheduler.Cue> sfxCues = SfxScheduler.plan(words, effectivePieces,
+                opt.keywordList, cfg.sfxLevel, cfg.hook, totalOut);
+
+            // B-roll image dimensions for aspect ratio / Ken Burns sizing
+            Map<String, int[]> assetDims = new HashMap<>();
+            for (Map.Entry<String, Path> e : overlayAssets.entrySet()) {
+                String name = e.getValue().getFileName().toString().toLowerCase(Locale.ROOT);
+                if (name.endsWith(".png") || name.endsWith(".jpg") || name.endsWith(".jpeg")
+                        || name.endsWith(".webp") || name.endsWith(".gif") || name.endsWith(".bmp")) {
+                    try {
+                        java.awt.image.BufferedImage img = javax.imageio.ImageIO.read(e.getValue().toFile());
+                        if (img != null) assetDims.put(e.getKey(), new int[]{img.getWidth(), img.getHeight()});
+                    } catch (Exception imgErr) {
+                        warn("[RenderService] Could not read image dimensions for " + name + ": " + imgErr.getMessage());
+                    }
+                }
             }
 
             RenderCommandBuilder.Input in = new RenderCommandBuilder.Input();
@@ -422,8 +463,10 @@ public class RenderService {
             in.output = output;
             in.musicFile = musicFile;
             in.logoFile = logoFile;
-            in.hookSfxFile = sfx;
             in.assets = overlayAssets;
+            in.assetDimensions = assetDims;
+            in.sfxFiles = sfxFiles;
+            in.sfxCues = sfxCues;
             in.pieces = effectivePieces;
             in.totalDuration = totalOut;
             in.hasAudio = hasAudioStream(sourcePath);
@@ -431,6 +474,7 @@ public class RenderService {
             in.sourceHeight = sourceH;
             in.cropLeftFraction = cropLeft;
             in.cropTopFraction = cropTop;
+            in.cropKeyframes = cropKeyframes;
             in.assFileName = "captions.ass";
             in.filterFileName = "filter.txt";
             in.hookText = hookText;

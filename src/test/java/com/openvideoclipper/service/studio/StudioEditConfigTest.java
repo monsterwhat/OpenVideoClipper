@@ -107,6 +107,26 @@ class StudioEditConfigTest {
     }
 
     @Test
+    void mediaOverlaysAllowLargeSizeAndMotionFlags() {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("overlays", List.of(
+            Map.of("type", "broll", "assetId", "a1", "start", 1, "end", 3, "fullscreen", true,
+                "motion", "kenburns", "sizePct", 100),
+            Map.of("type", "broll", "assetId", "v1", "start", 4, "end", 6,
+                "motion", "none", "sizePct", 42),
+            Map.of("type", "title", "text", "Hi", "sizePct", 99)));
+        StudioEditConfig c = StudioEditConfig.fromMap(m);
+        assertEquals(3, c.overlays.size());
+        assertTrue(c.overlays.get(0).fullscreen);
+        assertEquals("kenburns", c.overlays.get(0).motion);
+        assertEquals(100, c.overlays.get(0).sizePct);
+        assertFalse(c.overlays.get(1).fullscreen);
+        assertEquals("none", c.overlays.get(1).motion);
+        assertEquals(42, c.overlays.get(1).sizePct);
+        assertEquals(20, c.overlays.get(2).sizePct, "text overlays still clamp to 20");
+    }
+
+    @Test
     void invalidValuesFallBackToDefaults() {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("aspect", "bogus");

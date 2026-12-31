@@ -236,10 +236,13 @@ OVC has two studio experiences that share the same server-side edit-config JSON:
   supplies the video, transcript and suggestions and autosaves edits back to the job. See `THIRD_PARTY_NOTICES.md`
   and `studio/NOTICE.md`.
 - **Native Studio** (`/job/{id}/studio/native`) — built with OVC's Bulma + vanilla JS stack. Live caption/layout
-  preview, caption template/colors/keywords/emojis, word editing, translation, layout/aspect/split screen, look
-  presets/sliders, overlays/elements, B-roll, music with auto-ducking, voice enhance, logo/CTA, brand kits, timeline
-  pieces (split/speed/volume), AI coach, re-analysis controls, and a server-side **FFmpeg render** (H.264/AAC MP4 or
-  VP9/Opus WebM + SRT sidecar + cover PNG) with progress polling.
+  preview, caption template/colors/keywords/emojis, word editing, translation, layout/aspect, continuous face-tracked
+  auto-reframe, split-screen gaming layout (50/50, 40/60, 30/70 presets, facecam top/bottom, manual boxes or
+  auto-detected corner webcam / two-speaker boxes), look presets/sliders, overlays/elements, B-roll images/videos
+  (full-screen cutaway or PiP with Ken Burns/gentle zoom), music with auto-ducking, voice enhance, synthesized SFX
+  patterns (subtle/punchy/off), logo/CTA, brand kits, timeline pieces (split/speed/volume), AI coach, re-analysis
+  controls, and a server-side **FFmpeg render** (H.264/AAC MP4 or VP9/Opus WebM + SRT sidecar + cover PNG) with
+  progress polling.
 - **AI features (local LLM only via Ollama/Bionic)** — virality rubric (virality 0-99 with hook/flow/value/trend,
   evidence, weaknesses, hook title, caption, hashtags, keywords, emojis), offline local scorer fallback, keyword/emoji
   auto-style, AI coach (tips, 3 hook variants, trim suggestion, copy for TikTok/Reels/Shorts/LinkedIn/X), caption
@@ -250,8 +253,9 @@ OVC has two studio experiences that share the same server-side edit-config JSON:
 - **Fonts** — caption styles use bundled OFL woff2 fonts in `/studio/fonts/` for browser preview; native ASS rendering
   maps templates to widely available system fonts (Arial Black, Impact, Segoe UI, Comic Sans MS) so no font install is
   required. Install the OFL fonts locally if you want exact glyph parity.
-- **Prerequisites for native render** — FFmpeg with libass/libx264 (and libvpx/libopus for WebM) on PATH. Face tracking
-  is optional (`pip install opencv-python`); when unavailable it logs a warning and uses center crop.
+- **Prerequisites for native render** — FFmpeg with libass/libx264 (and libvpx/libopus for WebM) on PATH. Face/webcam
+  tracking is optional (`pip install opencv-python`); when unavailable it logs a warning and uses center crop or the
+  default split layout. Tracking data is cached per job and exposed at `GET /api/jobs/{id}/tracking`.
 
 ### Development
 
@@ -268,7 +272,8 @@ mvn test                       # JUnit unit tests (ASS builder, render command b
 ```
 
 - Playwright smoke test: `tests/studio-smoke.mjs` with `tests/fixture.mp4` + `tests/fixture.srt`
-  (run in CI via `.github/workflows/studio-smoke.yml`; needs `cd tests && npm install && npx playwright install chromium`).
+  (run in CI via `.github/workflows/studio-smoke.yml`; needs `cd tests && npm install && npx playwright install chromium`;
+  set `SMOKE_SCREENSHOT_DIR` to keep screenshots outside the repo).
 - See `docs/CLIPMINT-PLAN.md` for the parity plan/matrix and `docs/CLIPMINT-PARITY-STATUS.md` for status.
 
 ### Build Uber-Jar
@@ -278,7 +283,7 @@ mvn test                       # JUnit unit tests (ASS builder, render command b
 build-uberjar.bat
 
 # Run
-java -jar target/ovc-1.3.0-runner.jar
+java -jar target/ovc-1.4.0-runner.jar
 ```
 
 ### First Run
