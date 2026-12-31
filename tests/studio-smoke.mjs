@@ -1,7 +1,13 @@
 // OVC Studio smoke test (Playwright). Adapted from Clipmint's tests/web-smoke.mjs
 // (MIT, (c) 2026 Bennett Church) for OpenVideoClipper's server-side flow.
 // Usage: node tests/studio-smoke.mjs [baseUrl] [chromium|firefox|webkit] [device]
-// CI only note: do not run browser automation locally without explicit permission.
+//   e.g. node tests/studio-smoke.mjs http://localhost:9100 firefox
+//        node tests/studio-smoke.mjs http://localhost:9100 firefox "iPhone 13"
+// Firefox is a first-class target: the wrapped Studio routes Export to the server-side
+// FFmpeg render in Firefox (or when WebCodecs is missing), and the native Studio render
+// flow is browser-independent. Install browsers with `npx playwright install chromium firefox`.
+// CI/owner-authorized only: do not run browser automation locally without explicit permission.
+// Set SMOKE_SCREENSHOT_DIR to keep screenshots outside the repo.
 import { chromium, firefox, webkit, devices } from 'playwright';
 import path from 'node:path';
 import fs from 'node:fs';

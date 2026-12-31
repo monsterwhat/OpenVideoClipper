@@ -14,6 +14,19 @@ jobs:
   smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - engine: chromium
+            device: ''
+            label: chromium-desktop
+          - engine: firefox
+            device: ''
+            label: firefox-desktop
+          - engine: firefox
+            device: 'iPhone 13'
+            label: firefox-iphone13
     steps:
       - uses: actions/checkout@v5
 
@@ -39,7 +52,7 @@ jobs:
         working-directory: tests
         run: |
           npm install
-          npx playwright install --with-deps chromium
+          npx playwright install --with-deps chromium firefox
 
       - name: Start OVC server
         run: |
@@ -58,13 +71,16 @@ jobs:
 
       - name: Run Studio smoke
         working-directory: tests
-        run: node studio-smoke.mjs http://localhost:9100 chromium
+        env:
+          SMOKE_ENGINE: ${{ matrix.engine }}
+          SMOKE_DEVICE: ${{ matrix.device }}
+        run: node studio-smoke.mjs http://localhost:9100 "$SMOKE_ENGINE" "$SMOKE_DEVICE"
 
       - name: Upload diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: studio-smoke-diagnostics
+          name: studio-smoke-diagnostics-${{ matrix.label }}
           path: |
             server.log
             tests/studio-smoke-*.png

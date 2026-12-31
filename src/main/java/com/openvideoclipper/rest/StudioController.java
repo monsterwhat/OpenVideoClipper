@@ -533,14 +533,18 @@ public class StudioController {
     @GET
     @Path("api/jobs/{id}/tracking")
     @Produces(MediaType.APPLICATION_JSON)
-    public Response trackingInfo(@PathParam("id") UUID id) {
+    public Response trackingInfo(@PathParam("id") UUID id, @QueryParam("preview") String preview) {
         VideoJob job = videoService.getJob(id);
         if (job == null) return Response.status(Response.Status.NOT_FOUND).entity(Map.of("error", "Job not found")).build();
         if (job.getFilePath() == null || job.getFilePath().isBlank()
                 || !Files.exists(java.nio.file.Paths.get(job.getFilePath()))) {
             return Response.ok(Map.of("source", "unavailable", "samples", List.of(), "webcamBox", Map.of())).build();
         }
-        FaceTrackService.TrackResult result = faceTrackService.track(id, java.nio.file.Paths.get(job.getFilePath()));
+        boolean previewOnly = "1".equals(preview) || "true".equalsIgnoreCase(preview);
+        FaceTrackService.TrackResult result = previewOnly
+            ? faceTrackService.cached(id)
+            : faceTrackService.track(id, java.nio.file.Paths.get(job.getFilePath()));
+        if (result == null) result = FaceTrackService.TrackResult.empty("not_cached");
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("source", result.source());
         out.put("sampleCount", result.samples().size());

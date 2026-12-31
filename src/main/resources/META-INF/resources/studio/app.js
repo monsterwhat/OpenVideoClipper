@@ -1422,6 +1422,11 @@ const nextFrame = () => new Promise((r) => vP.requestVideoFrameCallback ? vP.req
 async function exportClip(batch) {
   const c = S.current; if (!c || S.exporting) return null;
   stopPlay();
+  // OVC bridge: Firefox / browsers without reliable WebCodecs use server-side FFmpeg.
+  if (window.OVCBridge?.serverRenderPreferred?.()) {
+    try { return await window.OVCBridge.serverRenderClip(c, batch); }
+    catch (e) { console.warn('[clipmint] server render bridge failed:', e); return null; }
+  }
   if (await hqSupported(c)) {
     try { const r = await exportHQ(c, batch); if (r && r.aborted) return null; if (r) return r; }
     catch (e) { console.warn('[clipmint] frame-perfect export failed, using real-time export:', e); S.exporting = false; S.offline = false; }
@@ -1429,7 +1434,13 @@ async function exportClip(batch) {
   return exportRealtime(c, batch);
 }
 async function exportRealtime(c, batch) {
-  if (!window.MediaRecorder || !pv.captureStream) { alertBox('Export needs a recent Chrome, Edge or Safari.'); return; }
+  if (!window.MediaRecorder || !pv.captureStream) {
+    if (window.OVCBridge?.serverRenderClip) {
+      return window.OVCBridge.serverRenderClip(c, batch);
+    }
+    alertBox('Browser export is not available in this browser. Use the OVC server-side FFmpeg render (Export) — it works in any browser.');
+    return;
+  }
   S.exporting = true;
   $('eExport').disabled = true; $('eBack').disabled = true;
   $('eExp').hidden = false; $('eOut').hidden = true;
@@ -1526,6 +1537,8 @@ async function hqAudioConfig() {
 }
 async function hqSupported(c) {
   if (localStorage.getItem('clipmint-realtime-export') === '1') return false;
+  // Firefox WebCodecs H.264 muxing currently produces non-monotonic DTS in mp4-muxer.
+  if (/Firefox\//.test(navigator.userAgent || '')) return false;
   ensureAudio();
   return !!((await hqVideoConfig(c)) && (await hqAudioConfig()) && window.MediaRecorder && audioDest);
 }
@@ -2022,7 +2035,17 @@ $('batchGo').onclick = async () => {
     if (!res) { rows[i].querySelector('em').textContent = 'failed'; continue; }
     out.push(res);
     const em = rows[i].querySelector('em'); em.textContent = '';
-    if (downloads && STANDALONE) em.textContent = 'saved';
+    if (res.server && res.downloadUrl) {
+      const a = document.createElement('a'); a.href = res.downloadUrl; a.setAttribute('download', ''); a.className = 'mini'; a.textContent = 'Download MP4';
+      a.style.cssText = 'display:inline-flex;align-items:center;padding:2px 9px;border:1px solid currentColor;border-radius:7px;text-decoration:none;color:inherit;font-size:12px;';
+      em.append(a);
+      if (res.srtUrl) {
+        const s = document.createElement('a'); s.href = res.srtUrl; s.setAttribute('download', ''); s.className = 'mini'; s.textContent = 'SRT';
+        s.style.cssText = 'display:inline-flex;align-items:center;padding:2px 9px;border:1px solid currentColor;border-radius:7px;text-decoration:none;color:inherit;font-size:12px;margin-left:6px;';
+        em.append(s);
+      }
+    }
+    else if (downloads && STANDALONE) em.textContent = 'saved';
     else if (downloads) { const b = el('button', 'mini', 'Save'); b.onclick = async () => { try { await downloads.save({ filename: res.name, data: res.blob }); b.textContent = 'Saved'; b.disabled = true; } catch {} }; em.append(b); }
     else em.textContent = 'ready';
   }

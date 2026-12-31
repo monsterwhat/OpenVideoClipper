@@ -289,6 +289,7 @@ public class OvcController {
             case "soundfile" -> prereqService.checkSoundfile();
             case "audio-events" -> prereqService.checkAudioEvents();
             case "face-tracking" -> prereqService.checkFaceTracking();
+            case "pillow" -> prereqService.checkPillow();
             default -> new PrerequisiteService.Prerequisite(id, id, false, null, "Unknown");
         };
         return fragmentsPrereqCheck
@@ -410,6 +411,8 @@ public class OvcController {
             .data("pageTitle", "Settings")
             .data("config", config)
             .data("saved", saved != null && !saved.isBlank())
+            .data("faceTrackingPrereq", prereqService.checkFaceTracking())
+            .data("pillowPrereq", prereqService.checkPillow())
             .data("providerOptions", settingsService.getAllTranscriptionProviders()))
             .render();
     }

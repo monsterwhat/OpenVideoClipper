@@ -20,7 +20,8 @@
 
   var S = { boot: null, clip: null, cfg: null, tab: 'captions', video: null, panel: null, saveTimer: null, renderTimer: null, renderId: null, coach: null, jobPoll: null, saving: false, dirty: false,
     undoStack: [], redoStack: [], lastHistoryKey: '', lastHistoryAt: 0, searchMatches: [],
-    templateMap: {}, previewGroupKey: '', previewWordEls: [], previewEmojiEl: null };
+    templateMap: {}, previewGroupKey: '', previewWordEls: [], previewEmojiEl: null,
+    tracking: null, splitRaf: 0 };
 
   function $(id) { return document.getElementById(id); }
   function esc(s) {
@@ -315,6 +316,13 @@
       if (!clip && list.length) clip = list[0];
       if (!clip) clip = syntheticClip(boot);
       selectClip(clip);
+      // Preview-safe tracking lookup: reads an existing cache only (no Python run).
+      api('/api/jobs/' + jobId + '/tracking?preview=1').then(function (res) {
+        if (res && res.samples && res.samples.length) {
+          S.tracking = res;
+          if (S.cfg) onVideoTime();
+        }
+      }).catch(function (e) { console.warn('[studio] preview tracking unavailable:', e); });
     }).catch(function (err) {
       root.innerHTML = '<div class="notification is-danger">Could not load studio: ' + esc(err.message) + '</div>';
     });
@@ -360,6 +368,8 @@
         '<div class="ns-preview-col">' +
           '<div class="ns-preview-wrap" id="ns-preview-wrap">' +
             '<video id="ns-video" controls playsinline preload="metadata" src="/job/' + jobId + '/video"></video>' +
+            '<canvas id="ns-split-canvas" class="ns-split-canvas"></canvas>' +
+            '<button id="ns-split-play" class="ns-split-play" type="button" title="Play/Pause">&#9654;</button>' +
             '<div class="ns-hook-overlay" id="ns-hook-overlay" style="display:none;"></div>' +
             '<div class="ns-logo-overlay" id="ns-logo-overlay" style="display:none;"></div>' +
             '<div class="ns-cta-overlay" id="ns-cta-overlay" style="display:none;"></div>' +
@@ -381,6 +391,13 @@
     S.panel = $('ns-panel');
     S.video.addEventListener('timeupdate', onVideoTime);
     S.video.addEventListener('loadedmetadata', function () { onVideoTime(); });
+    S.video.addEventListener('play', function () { updateSplitPlayLabel(); startSplitLoop(); });
+    S.video.addEventListener('pause', updateSplitPlayLabel);
+    S.video.addEventListener('ended', updateSplitPlayLabel);
+    var splitCanvasEl = $('ns-split-canvas');
+    if (splitCanvasEl) splitCanvasEl.addEventListener('click', togglePreviewPlay);
+    var splitPlayEl = $('ns-split-play');
+    if (splitPlayEl) splitPlayEl.addEventListener('click', function (ev) { ev.stopPropagation(); togglePreviewPlay(); });
     $('ns-tabs').addEventListener('click', function (ev) {
       var b = ev.target.closest('button[data-tab]');
       if (!b) return;
@@ -673,11 +690,178 @@
     });
   }
 
+  function trackingAt(t) {
+    var samples = S.tracking && S.tracking.samples;
+    if (!samples || !samples.length) return null;
+    if (t <= samples[0].t) return { x: samples[0].x, y: samples[0].y };
+    var last = samples[samples.length - 1];
+    if (t >= last.t) return { x: last.x, y: last.y };
+    for (var i = 1; i < samples.length; i++) {
+      if (samples[i].t >= t) {
+        var a = samples[i - 1], b = samples[i];
+        var span = Math.max(0.0001, b.t - a.t);
+        var k = clamp((t - a.t) / span, 0, 1);
+        return { x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k };
+      }
+    }
+    return { x: last.x, y: last.y };
+  }
+
+  function defaultSplitBoxes() {
+    return {
+      cam: { x: 0.25, y: 0.02, w: 0.5, h: 0.42 },
+      game: { x: 0.0, y: 0.35, w: 1.0, h: 0.65 }
+    };
+  }
+
+  function splitBoxesFor(c) {
+    var d = defaultSplitBoxes();
+    var sb = S.tracking && S.tracking.splitBoxes;
+    var cam = c.camBox || (sb && sb.cam) || d.cam;
+    var game = c.gameBox || (sb && sb.game) || d.game;
+    return { cam: cam, game: game };
+  }
+
+  function coverSourceRect(box, panelW, panelH, vw, vh) {
+    var bx = clamp(Number(box.x) || 0, 0, 1) * vw;
+    var by = clamp(Number(box.y) || 0, 0, 1) * vh;
+    var bw = Math.max(0.001, clamp(Number(box.w) || 0.5, 0, 1) * vw);
+    var bh = Math.max(0.001, clamp(Number(box.h) || 0.5, 0, 1) * vh);
+    var scale = Math.max(panelW / bw, panelH / bh);
+    var sx = bx + ((bw * scale - panelW) / 2) / scale;
+    var sy = by + ((bh * scale - panelH) / 2) / scale;
+    var sw = panelW / scale;
+    var sh = panelH / scale;
+    sx = clamp(sx, 0, Math.max(0, vw - sw));
+    sy = clamp(sy, 0, Math.max(0, vh - sh));
+    return { sx: sx, sy: sy, sw: Math.min(sw, vw), sh: Math.min(sh, vh) };
+  }
+
+  function drawBoxPanel(ctx, video, box, dx, dy, dw, dh) {
+    if (!(dw > 0 && dh > 0)) return;
+    var r = coverSourceRect(box, dw, dh, video.videoWidth, video.videoHeight);
+    ctx.drawImage(video, r.sx, r.sy, r.sw, r.sh, dx, dy, dw, dh);
+  }
+
+  function drawSplitPreview(c) {
+    var canvas = $('ns-split-canvas');
+    var wrap = $('ns-preview-wrap');
+    if (!canvas || !wrap || !S.video) return;
+    if (c.layout !== 'split' || !S.video.videoWidth || !S.video.videoHeight) {
+      canvas.style.display = 'none';
+      return;
+    }
+    var w = Math.max(2, Math.round(wrap.clientWidth || 360));
+    var h = Math.max(2, Math.round(wrap.clientHeight || 640));
+    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+    canvas.style.display = 'block';
+    var ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, w, h);
+    var pct = clamp(Number(c.camSplitPct) || 50, 20, 80);
+    var topH = Math.round(h * pct / 100);
+    var botH = h - topH;
+    var boxes = splitBoxesFor(c);
+    var topBox = c.splitCamTop === false ? boxes.game : boxes.cam;
+    var botBox = c.splitCamTop === false ? boxes.cam : boxes.game;
+    try {
+      drawBoxPanel(ctx, S.video, topBox, 0, 0, w, topH);
+      drawBoxPanel(ctx, S.video, botBox, 0, topH, w, botH);
+    } catch (e) {
+      console.warn('[studio] split preview draw failed:', e);
+    }
+  }
+
+  function applyPreviewReframe(c, vt) {
+    var video = S.video, wrap = $('ns-preview-wrap');
+    if (!video || !wrap) return;
+    if (c.layout === 'split') {
+      video.style.position = '';
+      video.style.left = ''; video.style.top = '';
+      video.style.width = '100%'; video.style.height = '100%';
+      video.style.transform = ''; video.style.transformOrigin = '';
+      video.style.objectPosition = '';
+      video.style.objectFit = 'cover';
+      drawSplitPreview(c);
+      return;
+    }
+    var canvas = $('ns-split-canvas');
+    if (canvas) canvas.style.display = 'none';
+    if (c.layout === 'fit') {
+      video.style.position = ''; video.style.left = ''; video.style.top = '';
+      video.style.width = '100%'; video.style.height = '100%';
+      video.style.transform = ''; video.style.transformOrigin = '';
+      video.style.objectPosition = '';
+      video.style.objectFit = 'contain';
+      return;
+    }
+    // Auto/fill: mirror AutoReframe crop math. object-position percentages on a
+    // cover-fit video map exactly to FFmpeg crop=(in_w-out_w)*fraction, and keeps
+    // the native video controls inside the preview box.
+    var vw = video.videoWidth, vh = video.videoHeight;
+    var ww = wrap.clientWidth || 0, wh = wrap.clientHeight || 0;
+    if (!vw || !vh || !ww || !wh) return;
+    var zoom = c.zoom > 100 ? Number(c.zoom) / 100 : 1;
+    var scale = Math.max(ww / vw, wh / vh) * zoom;
+    var scaledW = vw * scale, scaledH = vh * scale;
+    var center = trackingAt(vt) || { x: 0.5, y: 0.5 };
+    var leftFrac = scaledW > ww + 0.5 ? clamp((center.x * scaledW - ww / 2) / (scaledW - ww), 0, 1) : 0.5;
+    var topFrac = scaledH > wh + 0.5 ? clamp((center.y * scaledH - wh / 2) / (scaledH - wh), 0, 1) : 0.5;
+    video.style.position = '';
+    video.style.left = ''; video.style.top = '';
+    video.style.width = '100%'; video.style.height = '100%';
+    video.style.objectFit = 'cover';
+    video.style.objectPosition = (leftFrac * 100).toFixed(2) + '% ' + (topFrac * 100).toFixed(2) + '%';
+    if (zoom > 1.001) {
+      video.style.transformOrigin = (center.x * 100).toFixed(2) + '% ' + (center.y * 100).toFixed(2) + '%';
+      video.style.transform = 'scale(' + zoom.toFixed(3) + ')';
+    } else {
+      video.style.transform = '';
+      video.style.transformOrigin = '';
+    }
+  }
+
+  function updateSplitPlayLabel() {
+    var btn = $('ns-split-play');
+    if (!btn) return;
+    btn.style.display = S.cfg && S.cfg.layout === 'split' ? 'flex' : 'none';
+    var playing = S.video && !S.video.paused && !S.video.ended;
+    btn.innerHTML = playing ? '&#10074;&#10074;' : '&#9654;';
+    btn.title = playing ? 'Pause' : 'Play';
+  }
+
+  function togglePreviewPlay() {
+    if (!S.video) return;
+    if (S.video.paused) {
+      if (S.cfg && (S.video.currentTime < S.cfg.start || S.video.currentTime >= S.cfg.end - 0.05)) {
+        S.video.currentTime = S.cfg.start + 0.02;
+      }
+      S.video.play().catch(function (e) { console.warn('[studio] play failed', e); });
+    } else {
+      S.video.pause();
+    }
+  }
+
+  function startSplitLoop() {
+    if (S.splitRaf) cancelAnimationFrame(S.splitRaf);
+    S.splitRaf = 0;
+    if (!S.cfg || !S.video) return;
+    var tick = function () {
+      S.splitRaf = 0;
+      if (!S.cfg || !S.video || S.video.paused || S.video.ended) return;
+      applyPreviewReframe(S.cfg, S.video.currentTime);
+      S.splitRaf = requestAnimationFrame(tick);
+    };
+    S.splitRaf = requestAnimationFrame(tick);
+  }
+
   function onVideoTime() {
     if (!S.cfg || !S.video) return;
     var c = S.cfg;
-    S.video.style.objectFit = c.layout === 'fit' ? 'contain' : 'cover';
     var vt = S.video.currentTime;
+    applyPreviewReframe(c, vt);
+    updateSplitPlayLabel();
     var outT = srcToOutTime(vt);
     var total = Math.max(0.1, totalOutDur());
     var label = $('ns-time-label');

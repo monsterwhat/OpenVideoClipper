@@ -342,10 +342,12 @@
         if (!r.ok) throw new Error('HTTP ' + r.status);
         var dot = document.getElementById('ovc-save-state');
         if (dot) { dot.textContent = 'Saved'; dot.style.color = '#12b76a'; setTimeout(function () { dot.textContent = 'Autosaves to OVC'; dot.style.color = ''; }, 1400); }
+        return true;
       } catch (e) {
         console.warn('[ovc-bridge] save failed:', e);
         var dot = document.getElementById('ovc-save-state');
         if (dot) { dot.textContent = 'Save failed'; dot.style.color = '#e5484d'; }
+        return false;
       } finally { saving = false; }
     }
     function onEditEvent() {
@@ -356,9 +358,190 @@
     ['input', 'change', 'click'].forEach(function (ev) {
       document.addEventListener(ev, onEditEvent, true);
     });
+
+    // Firefox has partial/buggy WebCodecs MP4 support (mp4-muxer DTS ordering
+    // errors) and some browsers lack WebCodecs entirely. Prefer OVC's
+    // server-side FFmpeg render there so Export always works.
+    function serverRenderPreferred() {
+      var isFirefox = /Firefox\//.test(navigator.userAgent || '');
+      var missingWebCodecs = !window.VideoEncoder || !window.AudioEncoder || !window.Mp4Muxer;
+      return isFirefox || missingWebCodecs;
+    }
+
+    function uiToast(msg, kind) {
+      if (window.CM && typeof window.CM.toast === 'function') window.CM.toast(msg, kind || 'ok');
+      else if (kind === 'err') console.warn('[ovc-bridge]', msg);
+      else console.info('[ovc-bridge]', msg);
+    }
+
+    async function flushSave(c) {
+      clearTimeout(saveTimer);
+      for (var i = 0; i < 80 && saving; i++) await new Promise(function (r) { setTimeout(r, 50); });
+      var ok = await saveClip(c);
+      return ok !== false;
+    }
+
+    function ensureServerLinks() {
+      var out = document.getElementById('eOut');
+      if (!out) return null;
+      var links = document.getElementById('ovc-server-links');
+      if (!links) {
+        links = document.createElement('div');
+        links.id = 'ovc-server-links';
+        links.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;margin:6px 0 2px;';
+        var saveBtn = document.getElementById('eSave');
+        if (saveBtn && saveBtn.parentNode === out) out.insertBefore(links, saveBtn);
+        else out.appendChild(links);
+      }
+      return links;
+    }
+
+    function linkBtn(label, href, download) {
+      var a = document.createElement('a');
+      a.href = href;
+      a.textContent = label;
+      a.className = 'mini';
+      a.style.cssText = 'display:inline-flex;align-items:center;justify-content:center;min-height:36px;padding:0 12px;'
+        + 'border:1px solid var(--line,#d0d5d2);border-radius:999px;text-decoration:none;color:var(--ink,#111);font-weight:600;font-size:13px;';
+      if (download) a.setAttribute('download', '');
+      else { a.target = '_blank'; a.rel = 'noopener'; }
+      return a;
+    }
+
+    function installExportNotice() {
+      if (!serverRenderPreferred() || document.getElementById('ovc-export-notice')) return;
+      var exp = document.getElementById('eExp');
+      if (!exp || !exp.parentNode) return;
+      var box = document.createElement('div');
+      box.id = 'ovc-export-notice';
+      box.style.cssText = 'margin:10px 0;padding:10px 12px;border:1px solid var(--line,#d0d5d2);border-radius:10px;'
+        + 'background:var(--bg,#fff);color:var(--ink,#111);font-size:13px;line-height:1.45;';
+      var strong = document.createElement('strong');
+      strong.textContent = 'Server-side export active (Firefox-friendly)';
+      box.appendChild(strong);
+      var p = document.createElement('p');
+      p.style.cssText = 'margin:4px 0 8px;';
+      p.textContent = 'WebCodecs MP4 export is unavailable or unreliable in this browser. Clicking Export runs OVC\'s FFmpeg renderer on the server instead — it works in any browser and produces MP4, SRT and cover PNG.';
+      box.appendChild(p);
+      var links = document.createElement('div');
+      links.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;';
+      var keep = document.createElement('button');
+      keep.type = 'button';
+      keep.id = 'ovc-server-render-btn';
+      keep.textContent = 'Render current clip with server FFmpeg';
+      keep.style.cssText = 'min-height:34px;padding:0 12px;font-size:13px;';
+      keep.onclick = function () {
+        var c = S.current;
+        if (c) serverRenderClip(c, false);
+      };
+      links.appendChild(keep);
+      var openNative = document.createElement('a');
+      openNative.href = '/job/' + encodeURIComponent(jobId) + '/studio/native';
+      openNative.textContent = 'Open Native Studio';
+      openNative.style.cssText = 'display:inline-flex;align-items:center;min-height:34px;padding:0 12px;border:1px solid var(--line,#d0d5d2);'
+        + 'border-radius:999px;text-decoration:none;color:var(--ink,#111);font-size:13px;font-weight:600;';
+      links.appendChild(openNative);
+      box.appendChild(links);
+      var side = document.querySelector('#editor .side');
+      if (side && side.firstChild) side.insertBefore(box, side.firstChild);
+      else exp.parentNode.insertBefore(box, exp);
+    }
+
+    async function serverRenderClip(c, batch) {
+      if (!c) return null;
+      if (!c.ovcSuggestionId) {
+        uiToast('This clip is not saved to OVC yet — create/select a saved clip first.', 'err');
+        return null;
+      }
+      if (S.exporting) return null;
+      var eExport = document.getElementById('eExport');
+      var eBack = document.getElementById('eBack');
+      var exp = document.getElementById('eExp');
+      var bar = document.getElementById('eExpBar');
+      var txt = document.getElementById('eExpTxt');
+      var out = document.getElementById('eOut');
+      var outV = document.getElementById('eOutV');
+      var saveBtn = document.getElementById('eSave');
+      var note = document.getElementById('eSaveNote');
+      S.exporting = true;
+      if (eExport) eExport.disabled = true;
+      if (eBack) eBack.disabled = true;
+      if (exp) {
+        exp.hidden = false;
+        if (exp.scrollIntoView) exp.scrollIntoView({ block: 'nearest' });
+      }
+      if (out) out.hidden = true;
+      if (bar) bar.style.width = '0%';
+      if (txt) txt.textContent = 'Saving edits before server render…';
+      try {
+        var saved = await flushSave(c);
+        if (!saved) throw new Error('Could not save the clip edits before rendering');
+        if (txt) txt.textContent = 'Starting server FFmpeg render…';
+        var startRes = await fetch('/api/jobs/' + encodeURIComponent(jobId) + '/suggestions/'
+          + encodeURIComponent(c.ovcSuggestionId) + '/render', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ format: 'mp4', resolution: '1080p' })
+        });
+        if (!startRes.ok) {
+          var errBody = await startRes.json().catch(function () { return {}; });
+          throw new Error(errBody.error || ('HTTP ' + startRes.status));
+        }
+        var started = await startRes.json();
+        var rid = started.renderId;
+        if (!rid) throw new Error('Render did not return an id');
+        var st = null;
+        for (var tries = 0; tries < 900; tries++) {
+          await new Promise(function (r) { setTimeout(r, 800); });
+          var statusRes = await fetch('/api/renders/' + encodeURIComponent(rid) + '/status');
+          if (!statusRes.ok) throw new Error('Render status HTTP ' + statusRes.status);
+          st = await statusRes.json();
+          var pct = Math.max(0, Math.min(100, Number(st.progress) || 0));
+          if (bar) bar.style.width = pct + '%';
+          if (txt) txt.textContent = 'Server FFmpeg · ' + (st.stage || st.status || 'rendering') + ' · ' + pct + '%';
+          if (st.status === 'COMPLETED') break;
+          if (st.status === 'FAILED') throw new Error(st.error || 'FFmpeg render failed');
+        }
+        if (!st || st.status !== 'COMPLETED') throw new Error('Server render timed out');
+        if (bar) bar.style.width = '100%';
+        var mb = st.fileSize ? (st.fileSize / 1048576).toFixed(1) + ' MB' : 'done';
+        if (txt) txt.textContent = 'Done · ' + mb + ' MP4 · rendered by OVC server FFmpeg';
+        var links = ensureServerLinks();
+        if (links) {
+          links.innerHTML = '';
+          if (st.downloadUrl) links.appendChild(linkBtn('Download MP4', st.downloadUrl, true));
+          if (st.srtUrl) links.appendChild(linkBtn('SRT captions', st.srtUrl, true));
+          if (st.coverUrl) links.appendChild(linkBtn('Cover PNG', st.coverUrl, true));
+          links.appendChild(linkBtn('Open Native Studio',
+            '/job/' + encodeURIComponent(jobId) + '/studio/native?clip=' + encodeURIComponent(c.ovcSuggestionId), false));
+        }
+        if (out) {
+          out.hidden = false;
+          if (out.scrollIntoView) out.scrollIntoView({ block: 'nearest' });
+        }
+        if (outV && st.downloadUrl) { outV.src = st.downloadUrl; outV.load(); }
+        if (saveBtn) saveBtn.hidden = true;
+        if (note) note.textContent = 'Server render complete — FFmpeg output is browser-independent (works in Firefox and any browser).';
+        uiToast('Server render ready (' + mb + ' MP4)', 'ok');
+        return { name: (String(c.title || 'clip').replace(/[^\p{L}\p{N} _-]/gu, '').trim().replace(/\s+/g, '-') || 'clip') + '.mp4',
+          blob: null, server: true, downloadUrl: st.downloadUrl || '', srtUrl: st.srtUrl || '' };
+      } catch (e) {
+        console.warn('[ovc-bridge] server render failed:', e);
+        if (txt) txt.textContent = 'Server render failed: ' + (e && e.message ? e.message : String(e))
+          + '. Make sure FFmpeg is installed on the OVC server, or open Native Studio.';
+        uiToast('Server render failed: ' + (e && e.message ? e.message : e), 'err');
+        return null;
+      } finally {
+        S.exporting = false;
+        if (eExport) eExport.disabled = false;
+        if (eBack) eBack.disabled = false;
+      }
+    }
+
     window.OVCBridge = {
       jobId: jobId, S: S, saveCurrent: function () { return saveClip(S.current); },
-      serializeClip: serializeClip, boot: bootData
+      serializeClip: serializeClip, boot: bootData,
+      serverRenderPreferred: serverRenderPreferred,
+      serverRenderClip: serverRenderClip
     };
     var note = document.createElement('span');
     note.id = 'ovc-save-state';
@@ -366,5 +549,10 @@
     note.textContent = 'Autosaves to OVC';
     var nav = document.querySelector('header') || document.body;
     nav.appendChild(note);
+    installExportNotice();
+    if (serverRenderPreferred()) {
+      var expBtn = document.getElementById('eExport');
+      if (expBtn) expBtn.title = 'Render on the OVC server with FFmpeg (works in Firefox and any browser)';
+    }
   }
 })();

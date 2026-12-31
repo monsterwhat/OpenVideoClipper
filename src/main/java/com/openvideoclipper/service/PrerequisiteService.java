@@ -20,7 +20,8 @@ public class PrerequisiteService {
             checkTransformers(),
             checkSoundfile(),
             checkAudioEvents(),
-            checkFaceTracking()
+            checkFaceTracking(),
+            checkPillow()
         );
     }
 
@@ -110,6 +111,34 @@ public class PrerequisiteService {
                 "[PrerequisiteService] Face tracking prerequisite check failed: " + e.getMessage());
         }
         return new Prerequisite("face-tracking", "Face Tracking (OpenCV 4.x)", false, null, hint);
+    }
+
+    /** Optional Pillow color-emoji overlay PNGs (scripts/render_emoji.py). */
+    public Prerequisite checkPillow() {
+        String hint = "python -m pip install \"pillow>=10\"";
+        try {
+            ProcessBuilder pb = new ProcessBuilder(
+                findPython(), "-c", "import PIL; from PIL import Image, ImageFont; print('pillow', PIL.__version__)"
+            );
+            pb.redirectErrorStream(true);
+            Process p = pb.start();
+            StringBuilder out = new StringBuilder();
+            try (var reader = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
+                String line;
+                while ((line = reader.readLine()) != null) out.append(line);
+            }
+            boolean done = p.waitFor(30, TimeUnit.SECONDS);
+            if (done && p.exitValue() == 0) {
+                String version = out.toString().trim();
+                if (version.length() > 80) version = version.substring(0, 80) + "...";
+                return new Prerequisite("pillow", "Color Emoji Overlays (Pillow)", true,
+                    version.isEmpty() ? "ok" : version, null);
+            }
+        } catch (Exception e) {
+            com.openvideoclipper.utils.LogUtil.warn(
+                "[PrerequisiteService] Pillow prerequisite check failed: " + e.getMessage());
+        }
+        return new Prerequisite("pillow", "Color Emoji Overlays (Pillow)", false, null, hint);
     }
 
     private Prerequisite checkCmd(String cmd, String arg, String label, String hint) {

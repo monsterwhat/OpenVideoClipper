@@ -414,6 +414,23 @@
                 </div>
             </div>
 
+            <!-- Optional native feature checks -->
+            <div class="box">
+                <h2 class="title is-4">
+                    <span class="icon-text">
+                        <span>&#x1f9e9;</span>
+                        <span>Optional Native Features</span>
+                    </span>
+                </h2>
+                <p class="has-text-grey mb-3">Server-side optional dependencies used by native caption/emoji rendering.</p>
+                {#let prereq=faceTrackingPrereq}
+                {#include fragments/prereqCheck.html /}
+                {/let}
+                {#let prereq=pillowPrereq}
+                {#include fragments/prereqCheck.html /}
+                {/let}
+            </div>
+
             <!-- Face Tracking Settings -->
             <div class="box">
                 <h2 class="title is-4">

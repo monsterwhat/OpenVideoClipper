@@ -104,7 +104,7 @@ UPLOADED → TRANSCRIBING → TRANSCRIPTION_REVIEW → ANALYZING → SUGGESTIONS
 | `VideoClippingService` | FFmpeg wrapper — audio extraction, duration probing, clip cutting |
 | `TranscriptionChunkBatchService` | Batches chunk DB writes for streaming transcription performance |
 | `SettingsService` / `SetupService` | Config persistence (Ollama URL, model, provider, analysis params) |
-| `PrerequisiteService` | Startup checks for Python, FFmpeg, torch, transformers, soundfile, audio events |
+| `PrerequisiteService` | Startup checks for Python, FFmpeg, torch, transformers, soundfile, audio events, OpenCV face tracking and Pillow emoji overlays |
 | `StudioController` / `StudioService` | Studio boot JSON, edit-config persistence, assets, brand kits, re-analysis, AI coach/translate endpoints |
 | `RenderService` / `RenderCommandBuilder` / `AssSubtitleBuilder` | Native FFmpeg studio renderer: 9 ASS caption templates, reframe/split, looks, overlays, timeline pieces, transitions, audio enhance/music ducking, MP4/WebM + SRT + cover |
 | `FaceTrackService` + `scripts/track_faces.py` | Optional OpenCV face tracking for auto-reframe (falls back to center crop) |
@@ -227,6 +227,23 @@ After installation, pull a model:
 ollama pull qwen2.5
 ```
 
+### Browser support (Firefox-first)
+
+OVC is a **server-rendered web app** — there is no PWA, Electron shell or Chromium-only dependency. The
+canonical export path is **server-side FFmpeg rendering**, which works identically in Firefox, Chrome, Edge,
+Safari and mobile browsers:
+
+- **Wrapped Studio** (`/job/{id}/studio`) uses browser WebCodecs when available (Chromium/Firefox with full
+  support) but automatically detects Firefox or missing/partial WebCodecs (`VideoEncoder` / `AudioEncoder` /
+  mp4 muxer) and routes the **Export** button to OVC's server-side FFmpeg render, showing progress and
+  Download MP4 / SRT / Cover PNG links plus a shortcut to Native Studio. Export never hangs silently.
+- **Native Studio** (`/job/{id}/studio/native`) previews the layout, captions, tracking and split layout live
+  in the browser and renders via server FFmpeg. Its preview follows cached face/webcam tracking
+  (`GET /api/jobs/{id}/tracking?preview=1`) for tracked crop-center reframing and draws an approximate
+  split-screen composite using the chosen/detected cam/game boxes, falling back to center crop.
+- **Packaging:** unlike Clipmint (browser WebCodecs/PWA), OVC intentionally has no desktop shell; Firefox gets
+  the same edit/render/download flow through the server renderer. See `docs/CLIPMINT-PARITY-STATUS.md`.
+
 ### Studio & Clipmint-parity features
 
 OVC has two studio experiences that share the same server-side edit-config JSON:
@@ -289,7 +306,9 @@ mvn test                       # JUnit unit tests (ASS builder, render command b
 ```
 
 - Playwright smoke test: `tests/studio-smoke.mjs` with `tests/fixture.mp4` + `tests/fixture.srt`
-  (run in CI via `.github/workflows/studio-smoke.yml`; needs `cd tests && npm install && npx playwright install chromium`;
+  (run in CI via `.github/workflows/studio-smoke.yml` for Chromium desktop, Firefox desktop and Firefox
+  iPhone 13 viewport; locally needs `cd tests && npm install && npx playwright install chromium firefox`, then
+  `node studio-smoke.mjs http://localhost:9100 chromium` or `... firefox` or `... firefox "iPhone 13"`;
   set `SMOKE_SCREENSHOT_DIR` to keep screenshots outside the repo).
 - See `docs/CLIPMINT-PLAN.md` for the parity plan/matrix and `docs/CLIPMINT-PARITY-STATUS.md` for status.
 
@@ -300,7 +319,7 @@ mvn test                       # JUnit unit tests (ASS builder, render command b
 build-uberjar.bat
 
 # Run
-java -jar target/ovc-1.6.0-runner.jar
+java -jar target/ovc-1.7.0-runner.jar
 ```
 
 ### First Run

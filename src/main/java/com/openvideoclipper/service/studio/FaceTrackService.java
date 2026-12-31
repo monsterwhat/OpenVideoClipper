@@ -46,6 +46,21 @@ public class FaceTrackService {
         public static TrackResult empty(String source) { return new TrackResult(List.of(), null, source); }
     }
 
+    /** Returns already-cached tracking only, or null when no cache exists (preview-safe, no Python run). */
+    public TrackResult cached(UUID jobId) {
+        if (jobId == null) return null;
+        Path cache = config.getProjectTrackingPath(jobId).resolve("tracking.json");
+        if (!Files.exists(cache)) return null;
+        try {
+            JsonNode root = mapper.readTree(Files.readString(cache));
+            TrackResult cached = parseResult(root, "cached");
+            if (cached.hasSamples() || cached.webcamBox() != null) return cached;
+        } catch (Exception e) {
+            warn("[FaceTrackService] Ignoring unreadable tracking cache: " + e.getMessage());
+        }
+        return null;
+    }
+
     /** Returns tracked samples for the job, or an empty result if unavailable. */
     public TrackResult track(UUID jobId, Path videoPath) {
         if (jobId == null || videoPath == null || !Files.exists(videoPath)) {

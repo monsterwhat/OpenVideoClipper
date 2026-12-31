@@ -35,7 +35,11 @@ Source: https://github.com/bennettc1213/clipmint-app
      updateCard, autoStyle, startOver, refresh, loadMedia, trackClip, getFD, openTranscript,
      closeTranscript, renderLookPanel, renderTL, renderOvPanel, ensureSegs, get openEditor(),
      get sampleFn(), setSampleFn(fn) };`
-   - No behavioural changes to the editor itself.
+   - No behavioural changes to the editor itself, except a small OVC export hook: `exportClip()` asks
+     `window.OVCBridge.serverRenderPreferred()` first (Firefox / missing WebCodecs route to server FFmpeg),
+     `hqSupported()` disables the WebCodecs MP4 path in Firefox (mp4-muxer DTS errors), and `exportRealtime()`
+     falls back to the server renderer when MediaRecorder/captureStream is missing; batch rows show server
+     download links when present.
 3. `ovc-bridge.js` (new, OVC-authored): boots the editor from `GET /api/jobs/{id}/studio`
    (video URL, words/segments, suggestions + `aiMeta` + saved `editConfig`), hides Clipmint's
    upload/cloud-AI shell, restores saved edit configs, opens `?clip=<suggestionId>` in the editor
