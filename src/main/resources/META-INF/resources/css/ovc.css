@@ -822,3 +822,30 @@
 [data-theme="dark"] .moment-score-value { color: #5599ff; }
 
 
+
+/* ══════════════════════════════════════════════════════
+   NATIVE STUDIO
+   ══════════════════════════════════════════════════════ */
+.ns-toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+.ns-toolbar-left { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.ns-title { font-weight: 700; }
+.ns-layout { display: grid; grid-template-columns: minmax(300px, 46%) 1fr; gap: 16px; align-items: start; }
+@media (max-width: 980px) { .ns-layout { grid-template-columns: 1fr; } }
+.ns-preview-wrap { position: relative; width: 100%; aspect-ratio: 9 / 16; max-height: 72vh; background: #000; border-radius: 12px; overflow: hidden; margin: 0 auto; container-type: inline-size; }
+.ns-preview-wrap video { width: 100%; height: 100%; object-fit: contain; display: block; background: #000; }
+.ns-caption-overlay { position: absolute; left: 5%; right: 5%; transform: none; text-align: center; line-height: 1.15; font-family: "Arial Black", Impact, system-ui, sans-serif; letter-spacing: .01em; pointer-events: none; z-index: 5; text-wrap: balance; }
+.ns-hook-overlay { position: absolute; top: 8%; left: 50%; transform: translateX(-50%) rotate(-1.5deg); padding: 6px 16px; font: 900 clamp(14px, 4.2cqw, 34px) "Arial Black", Impact, sans-serif; text-align: center; border-radius: 8px; max-width: 90%; pointer-events: none; z-index: 6; box-shadow: 0 4px 14px #0008; }
+.ns-cta-overlay { position: absolute; bottom: 9%; left: 50%; transform: translateX(-50%); padding: 6px 18px; border-radius: 999px; font: 800 clamp(12px, 3cqw, 24px) Poppins, "Segoe UI", sans-serif; pointer-events: none; z-index: 6; }
+.ns-logo-overlay { position: absolute; max-width: 40%; pointer-events: none; z-index: 6; }
+.ns-progress-overlay { position: absolute; left: 0; right: 0; bottom: 0; height: 10px; background: #ffffff22; z-index: 7; }
+.ns-progress-overlay #ns-progress-fill { height: 100%; width: 0%; background: #ffd600; transition: width .1s linear; }
+.ns-overlay-layer { position: absolute; inset: 0; pointer-events: none; z-index: 5; overflow: hidden; }
+.ns-preview-meta { font-size: 12px; color: #888; margin-top: 6px; text-align: center; }
+.ns-tabs { margin-bottom: 8px; flex-wrap: wrap; }
+.ns-panel { max-height: 72vh; overflow-y: auto; }
+.ns-transcript-body { max-height: 50vh; overflow-y: auto; font-size: 14px; line-height: 1.9; white-space: pre-wrap; }
+.ns-tw { cursor: pointer; padding: 1px 2px; border-radius: 3px; }
+.ns-tw:hover { background: #ffe082; color: #000; }
+.ns-tw.ns-hit { background: #c8e6c9; color: #000; }
+[data-theme="dark"] .ns-panel { background: #1e1e30; }
+[data-theme="dark"] .ns-tw:hover, [data-theme="dark"] .ns-tw.ns-hit { color: #000; }

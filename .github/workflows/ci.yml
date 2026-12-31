@@ -23,8 +23,8 @@ jobs:
           java-version: '25'
           cache: maven
 
-      - name: Build
-        run: mvn -B package -DskipTests "-Dnet.bytebuddy.experimental=true"
+      - name: Test and build
+        run: mvn -B package "-Dnet.bytebuddy.experimental=true"
 
       - name: Verify uber-jar
         run: |

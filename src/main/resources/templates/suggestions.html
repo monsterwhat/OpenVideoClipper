@@ -21,6 +21,8 @@
         <div class="buttons">
             <a class="button is-light" href="/job/{job.id}/timeline">Timeline</a>
             <a class="button is-light" href="/job/{job.id}/moments">Moment Explorer</a>
+            <a class="button is-primary is-light" href="/job/{job.id}/studio">Studio</a>
+            <a class="button is-light" href="/job/{job.id}/studio/native">Native Studio</a>
             <form method="POST" action="/job/{job.id}/suggestions/select-all" style="display: inline;">
                 <button class="button is-info">Select All</button>
             </form>
@@ -191,18 +193,42 @@
                 Provide a different analysis prompt and re-run the LLM. Locked suggestions will be preserved; all others will be replaced.
             </p>
             <div class="field">
-                <label class="label is-small">Analysis Prompt</label>
+                <label class="label is-small">Analysis Prompt / Focus</label>
                 <div class="control">
                     <textarea class="textarea is-family-monospace is-size-7" id="reanalyze-prompt"
                               rows="3" placeholder="e.g. Extract all moments where the speaker discusses technical architecture..."
                     >{job.analysisPrompt ?: ''}</textarea>
                 </div>
             </div>
+            <div class="columns is-multiline is-variable is-2">
+                <div class="column is-2">
+                    <label class="label is-small">Min length (s)</label>
+                    <input class="input is-small" type="number" id="reanalyze-min" value="15" min="5" max="300">
+                </div>
+                <div class="column is-2">
+                    <label class="label is-small">Max length (s)</label>
+                    <input class="input is-small" type="number" id="reanalyze-max" value="90" min="10" max="600">
+                </div>
+                <div class="column is-2">
+                    <label class="label is-small">Clip count</label>
+                    <input class="input is-small" type="number" id="reanalyze-count" value="0" min="0" max="50" placeholder="auto">
+                </div>
+                <div class="column is-3">
+                    <label class="label is-small">Genre / style</label>
+                    <input class="input is-small" type="text" id="reanalyze-genre" placeholder="e.g. podcast, gaming, tutorial">
+                </div>
+                <div class="column is-3">
+                    <label class="label is-small">Avoid shown moments</label>
+                    <label class="checkbox is-size-7" style="display:block;padding-top:8px;">
+                        <input type="checkbox" id="reanalyze-avoid" checked> new set
+                    </label>
+                </div>
+            </div>
             <div class="field is-grouped">
                 <div class="control">
                     <button class="button is-warning is-small" id="reanalyze-btn"
                             hx-post="/job/{job.id}/re-analyze"
-                            hx-vals='js:\{prompt: document.getElementById("reanalyze-prompt").value}'
+                            hx-vals='js:\{prompt: document.getElementById("reanalyze-prompt").value, minLen: document.getElementById("reanalyze-min").value, maxLen: document.getElementById("reanalyze-max").value, count: document.getElementById("reanalyze-count").value, genre: document.getElementById("reanalyze-genre").value, avoidShown: document.getElementById("reanalyze-avoid").checked}'
                             hx-trigger="click"
                             hx-swap="none"
                             hx-disabled-elt="#reanalyze-btn">

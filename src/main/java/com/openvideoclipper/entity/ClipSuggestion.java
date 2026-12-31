@@ -42,6 +42,15 @@ public class ClipSuggestion {
     @Column(columnDefinition = "TEXT")
     private String scoreBreakdown;
 
+    /** Studio edit/render configuration JSON (shared by wrapped Clipmint editor and native renderer). */
+    @Column(columnDefinition = "TEXT")
+    private String editConfig;
+
+    /** AI metadata JSON: virality, hook/flow/value/trend, evidence, weaknesses, hookText, caption,
+     *  hashtags, keywords, emojis, local score details, translations. */
+    @Column(columnDefinition = "TEXT")
+    private String aiMeta;
+
     public UUID getId() { return id; }
     public void setId(UUID id) { this.id = id; }
 
@@ -82,6 +91,12 @@ public class ClipSuggestion {
 
     public String getScoreBreakdown() { return scoreBreakdown; }
     public void setScoreBreakdown(String scoreBreakdown) { this.scoreBreakdown = scoreBreakdown; }
+
+    public String getEditConfig() { return editConfig; }
+    public void setEditConfig(String editConfig) { this.editConfig = editConfig; }
+
+    public String getAiMeta() { return aiMeta; }
+    public void setAiMeta(String aiMeta) { this.aiMeta = aiMeta; }
 
     public String getFormattedStart() {
         return formatTime(startTimeSeconds);

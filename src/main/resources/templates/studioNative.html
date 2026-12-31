@@ -1,0 +1,19 @@
+{#include base.html}
+{#pageTitle}Studio - {job.originalFilename}{/}
+
+{#content}
+<nav class="breadcrumb" aria-label="breadcrumbs">
+    <ul>
+        <li><a href="/">Home</a></li>
+        <li><a href="/job/{job.id}">{job.originalFilename}</a></li>
+        <li class="is-active"><a href="#">Native Studio</a></li>
+    </ul>
+</nav>
+
+<div id="native-studio" data-job-id="{jobId}" data-clip-id="{clipId}">
+    <div class="notification is-info">Loading Studio...</div>
+</div>
+
+<script src="/js/studio-native.js"></script>
+{/}
+{/include}

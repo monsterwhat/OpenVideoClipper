@@ -42,6 +42,14 @@ public class VideoJob {
     @Column(columnDefinition = "TEXT")
     private String wordTimestampsJson;
 
+    /** JSON options for re-analysis (length range, count, genre, focus, avoid ranges). */
+    @Column(columnDefinition = "TEXT")
+    private String analysisOptionsJson;
+
+    /** Cached probed video dimensions/geometry JSON {width,height,fps,duration}. */
+    @Column(columnDefinition = "TEXT")
+    private String mediaInfoJson;
+
     @Column(nullable = false)
     private Instant createdAt = Instant.now();
 
@@ -97,6 +105,12 @@ public class VideoJob {
 
     public String getWordTimestampsJson() { return wordTimestampsJson; }
     public void setWordTimestampsJson(String wordTimestampsJson) { this.wordTimestampsJson = wordTimestampsJson; }
+
+    public String getAnalysisOptionsJson() { return analysisOptionsJson; }
+    public void setAnalysisOptionsJson(String analysisOptionsJson) { this.analysisOptionsJson = analysisOptionsJson; }
+
+    public String getMediaInfoJson() { return mediaInfoJson; }
+    public void setMediaInfoJson(String mediaInfoJson) { this.mediaInfoJson = mediaInfoJson; }
 
     public Instant getCreatedAt() { return createdAt; }
     public void setCreatedAt(Instant createdAt) { this.createdAt = createdAt; }

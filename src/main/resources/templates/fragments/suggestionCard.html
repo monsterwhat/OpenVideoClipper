@@ -50,6 +50,9 @@
         </div>
         <div class="content">
             <p class="is-size-7">{s.reason}</p>
+            <p class="mt-2">
+                <a class="button is-small is-primary is-light" href="/job/{jobId}/studio?clip={s.id}">Open in Studio</a>
+            </p>
             {#if s.confidenceScore}
             <progress class="progress is-small is-link" value="{s.confidencePercent}" max="100">
                 {s.confidencePercent}%

@@ -8,6 +8,7 @@ import com.openvideoclipper.processing.LLMProviderFactory;
 import com.openvideoclipper.processing.TranscriptionProviderFactory;
 import com.openvideoclipper.repository.AnalysisEventRepository;
 import com.openvideoclipper.repository.ClipSuggestionRepository;
+import com.openvideoclipper.repository.RenderRecordRepository;
 import com.openvideoclipper.repository.SceneBoundaryRepository;
 import com.openvideoclipper.repository.TranscriptionChunkRepository;
 import com.openvideoclipper.repository.VideoJobRepository;
@@ -61,6 +62,12 @@ public class VideoService {
 
     @Inject
     AnalysisEventRepository analysisEventRepo;
+
+    @Inject
+    RenderRecordRepository renderRecordRepo;
+
+    @Inject
+    StudioService studioService;
 
     @Inject
     MomentScoringService momentScoringService;
@@ -212,6 +219,7 @@ public class VideoService {
             if (job == null) { transaction.rollback(); info("[VideoService] deleteJob: job not found"); return; }
             sceneRepo.deleteByJobId(jobId);
             analysisEventRepo.deleteByJobId(jobId);
+            renderRecordRepo.deleteByJobId(jobId);
             jobRepo.delete(job);
             transaction.commit();
             info("[VideoService] deleteJob: DB record deleted");
@@ -300,7 +308,12 @@ public class VideoService {
                 }
             }
 
-            if (job.getAudioFilePath() == null || !Files.exists(Path.of(job.getAudioFilePath()))) {
+            boolean hasProvidedTranscript = job.getTranscriptionText() != null && !job.getTranscriptionText().isBlank()
+                && job.getWordTimestampsJson() != null && !job.getWordTimestampsJson().isBlank();
+            if (hasProvidedTranscript) {
+                transaction.commit();
+                info("[VideoService] continueProcessingImpl: transcription already provided (e.g. subtitle import), skipping audio extraction/transcription");
+            } else if (job.getAudioFilePath() == null || !Files.exists(Path.of(job.getAudioFilePath()))) {
                     info("[VideoService] continueProcessingImpl: audio missing, extracting + transcribing from scratch");
                     job.setStatus(JobStatus.TRANSCRIBING);
                     job.setErrorMessage(null);
@@ -400,6 +413,7 @@ public class VideoService {
             int suggestionCount = refreshed.getSuggestions() != null ? refreshed.getSuggestions().size() : 0;
             boolean hasSuggestions = suggestionCount > 0;
             String analysisPrompt = refreshed.getAnalysisPrompt();
+            String analysisOptionsJson = refreshed.getAnalysisOptionsJson();
             JobStatus statusBeforeAnalysis = refreshed.getStatus();
             String videoFilePath = refreshed.getFilePath();
             String audioFilePath = refreshed.getAudioFilePath();
@@ -445,6 +459,8 @@ public class VideoService {
                             effectivePrompt = defaultPrompt;
                         }
                     }
+                    LLMProvider.AnalysisOptions analysisOptions = parseAnalysisOptions(
+                        analysisOptionsJson, effectivePrompt, durationSeconds);
 
                     // Update database status so progress steps render correctly
                     // (audio extraction and transcription were skipped since they already exist)
@@ -476,20 +492,32 @@ public class VideoService {
                         "running", 0, "Preparing transcript");
                     LLMProvider provider = llmFactory.getProvider();
                     provider.setJobContext(jobId);
-                    List<LLMProvider.Suggestion> highlights;
+                    List<LLMProvider.Suggestion> highlights = List.of();
                     try {
                         if (effectivePrompt != null) {
                             info("[VideoService] continueProcessingImpl: with prompt=" + effectivePrompt);
                             if (!lockedClips.isEmpty()) {
-                                highlights = provider.extractHighlights(transcription, effectivePrompt, lockedClips, llmAudioEvents);
+                                highlights = provider.extractHighlights(transcription, effectivePrompt, lockedClips, llmAudioEvents, analysisOptions);
                             } else {
-                                highlights = provider.extractHighlights(transcription, effectivePrompt, List.of(), llmAudioEvents);
+                                highlights = provider.extractHighlights(transcription, effectivePrompt, List.of(), llmAudioEvents, analysisOptions);
                             }
                         } else {
-                            highlights = provider.extractHighlights(transcription, null, List.of(), llmAudioEvents);
+                            highlights = provider.extractHighlights(transcription, null, List.of(), llmAudioEvents, analysisOptions);
                         }
+                    } catch (Exception llmErr) {
+                        error("[VideoService] continueProcessingImpl: LLM analysis failed, falling back to local scorer - "
+                            + llmErr.getMessage(), llmErr);
+                        highlights = List.of();
                     } finally {
                         provider.clearJobContext();
+                    }
+                    if (highlights == null || highlights.isEmpty()) {
+                        info("[VideoService] continueProcessingImpl: LLM returned no suggestions, using offline local scorer fallback");
+                        double dur = durationSeconds != null ? durationSeconds : 0;
+                        double lo = analysisOptions.minLen() > 0 ? analysisOptions.minLen() : 15;
+                        double hi = analysisOptions.maxLen() > lo ? analysisOptions.maxLen() : 90;
+                        int wanted = analysisOptions.count() > 0 ? analysisOptions.count() : config.getAnalysisMaxSuggestions();
+                        highlights = LocalClipScorer.localSuggestions(words, dur, lo, hi, wanted, analysisOptions.avoidRanges());
                     }
                     info("[VideoService] continueProcessingImpl: LLM returned " + highlights.size() + " suggestions");
                     executionManager.updateAnalysisStep(jobId, "llm", "LLM highlight extraction",
@@ -593,6 +621,7 @@ public class VideoService {
                             cs, words, scenes, allEvents, effectivePrompt);
                         cs.setMomentScore(score.score());
                         cs.setScoreBreakdown(momentScoringService.serializeBreakdown(score.contributions()));
+                        cs.setAiMeta(buildAiMeta(s, words));
                         suggestionRepo.persist(cs);
                         j4.getSuggestions().add(cs);
                     }
@@ -644,6 +673,103 @@ public class VideoService {
                 error("[VideoService] continueProcessingImpl: error marking job as FAILED - " + ex.getMessage(), ex);
             }
         }
+    }
+
+    /** Builds the persisted aiMeta JSON for a suggestion: LLM rubric fields + local scorer + auto-style fallback. */
+    private String buildAiMeta(LLMProvider.Suggestion s, List<TranscriptionProvider.WordTimestamp> words) {
+        Map<String, Object> meta = new LinkedHashMap<>();
+        if (s.meta() != null) meta.putAll(s.meta());
+        double start = s.start();
+        double end = s.end();
+        List<String> clipWords = new ArrayList<>();
+        if (words != null) {
+            for (TranscriptionProvider.WordTimestamp w : words) {
+                double mid = (w.start() + w.end()) / 2.0;
+                if (mid >= start && mid <= end) clipWords.add(w.word());
+            }
+        }
+        String clipText = String.join(" ", clipWords);
+        if (!meta.containsKey("why") || String.valueOf(meta.get("why")).isBlank()) {
+            meta.put("why", s.reason() == null ? "" : s.reason());
+        }
+        String hookText = meta.get("hookText") != null ? String.valueOf(meta.get("hookText"))
+            : (meta.get("hook_text") != null ? String.valueOf(meta.get("hook_text")) : s.title());
+        meta.put("hookText", hookText);
+        if (meta.get("caption") == null) meta.put("caption", s.title());
+        if (!(meta.get("hashtags") instanceof List<?>)) {
+            meta.put("hashtags", List.of("#shorts", "#viral", "#clips"));
+        }
+        LocalClipScorer.SubScore local = LocalClipScorer.scoreText(hookText, clipText, Math.max(0.1, end - start));
+        Map<String, Object> localMap = new LinkedHashMap<>();
+        localMap.put("hook", local.hook());
+        localMap.put("flow", local.flow());
+        localMap.put("value", local.value());
+        localMap.put("trend", local.trend());
+        localMap.put("score", local.score());
+        meta.put("local", localMap);
+        if (!(meta.get("virality") instanceof Number)) meta.put("virality", local.score());
+        if (!(meta.get("hook") instanceof Number)) meta.put("hook", local.hook());
+        if (!(meta.get("flow") instanceof Number)) meta.put("flow", local.flow());
+        if (!(meta.get("value") instanceof Number)) meta.put("value", local.value());
+        if (!(meta.get("trend") instanceof Number)) meta.put("trend", local.trend());
+
+        // Auto-style keyword/emoji fallback when AI metadata is missing/empty (ported from Clipmint autoStyle)
+        boolean hasKeywords = meta.get("keywords") instanceof List<?> kl && !kl.isEmpty();
+        boolean hasEmojis = meta.get("emojis") instanceof List<?> el && !el.isEmpty();
+        if (!hasKeywords || !hasEmojis) {
+            ClipAutoStyle.StyleResult style = ClipAutoStyle.styleFor(clipWords);
+            if (!hasKeywords) meta.put("keywords", style.keywords());
+            if (!hasEmojis) meta.put("emojis", style.emojis());
+        }
+        try {
+            return mapper.writeValueAsString(meta);
+        } catch (Exception e) {
+            warn("[VideoService] Failed to serialize aiMeta: " + e.getMessage());
+            return null;
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private LLMProvider.AnalysisOptions parseAnalysisOptions(String json, String effectivePrompt, Double duration) {
+        double minLen = 15, maxLen = 90;
+        int count = 0;
+        String genre = "";
+        String focus = effectivePrompt == null ? "" : effectivePrompt;
+        List<double[]> avoid = new ArrayList<>();
+        if (json != null && !json.isBlank()) {
+            try {
+                Map<String, Object> m = mapper.readValue(json, Map.class);
+                minLen = num(m.get("minLen"), minLen);
+                maxLen = num(m.get("maxLen"), maxLen);
+                count = (int) num(m.get("count"), count);
+                genre = m.get("genre") == null ? "" : String.valueOf(m.get("genre"));
+                if (m.get("focus") != null && !String.valueOf(m.get("focus")).isBlank()) {
+                    focus = String.valueOf(m.get("focus"));
+                }
+                Object avoidList = m.get("avoidRanges");
+                if (avoidList instanceof List<?> list) {
+                    for (Object o : list) {
+                        if (o instanceof List<?> pair && pair.size() >= 2) {
+                            avoid.add(new double[]{num(pair.get(0), 0), num(pair.get(1), 0)});
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                warn("[VideoService] Ignoring invalid analysisOptionsJson: " + e.getMessage());
+            }
+        }
+        if (minLen <= 0) minLen = 15;
+        if (maxLen <= minLen) maxLen = Math.max(minLen + 5, 90);
+        if (duration != null && duration > 0 && maxLen > duration) maxLen = Math.max(minLen, duration);
+        return new LLMProvider.AnalysisOptions(minLen, maxLen, count, genre, focus, avoid);
+    }
+
+    private static double num(Object v, double def) {
+        if (v instanceof Number n) return n.doubleValue();
+        if (v instanceof String s) {
+            try { return Double.parseDouble(s.trim()); } catch (NumberFormatException ignored) { return def; }
+        }
+        return def;
     }
 
     private void initAnalysisSteps(UUID jobId) {
@@ -1007,13 +1133,16 @@ public class VideoService {
             if (job.getTranscriptionChunks() != null) job.getTranscriptionChunks().clear();
             sceneRepo.deleteByJobId(jobId);
             analysisEventRepo.deleteByJobId(jobId);
+            renderRecordRepo.deleteByJobId(jobId);
             job.setStatus(JobStatus.UPLOADED);
             jobRepo.persist(job);
             transaction.commit();
             info("[VideoService] relocateJobVideo: complete, status reset to UPLOADED");
         } catch (Exception e) {
-            try { transaction.rollback(); } catch (Exception ignored) {}
-            info("[VideoService] relocateJobVideo: failed - " + e.getMessage());
+            try { transaction.rollback(); } catch (Exception rollbackErr) {
+                error("[VideoService] relocateJobVideo: rollback failed: " + rollbackErr.getMessage(), rollbackErr);
+            }
+            error("[VideoService] relocateJobVideo: failed - " + e.getMessage(), e);
             throw new RuntimeException("Failed to relocate job video", e);
         }
     }
@@ -1047,7 +1176,12 @@ public class VideoService {
 
     @Transactional
     public void reanalyzeVideo(UUID jobId, String analysisPrompt) {
-        info("[VideoService] reanalyzeVideo: job=" + jobId + ", prompt=" + analysisPrompt);
+        reanalyzeVideo(jobId, analysisPrompt, null);
+    }
+
+    @Transactional
+    public void reanalyzeVideo(UUID jobId, String analysisPrompt, Map<String, Object> options) {
+        info("[VideoService] reanalyzeVideo: job=" + jobId + ", prompt=" + analysisPrompt + ", options=" + options);
         VideoJob job = jobRepo.findById(jobId);
         if (job == null) {
             throw new IllegalArgumentException("Job not found");
@@ -1055,7 +1189,14 @@ public class VideoService {
         if (analysisPrompt != null && !analysisPrompt.isBlank()) {
             job.setAnalysisPrompt(analysisPrompt.trim());
         }
+        // Collect avoid ranges from current suggestions before deleting them
+        List<double[]> avoidRanges = new ArrayList<>();
         if (job.getSuggestions() != null) {
+            for (var s : job.getSuggestions()) {
+                if (s.getStartTimeSeconds() != null && s.getEndTimeSeconds() != null) {
+                    avoidRanges.add(new double[]{s.getStartTimeSeconds(), s.getEndTimeSeconds()});
+                }
+            }
             // Explicitly delete from DB first, then clear the collection
             for (var it = job.getSuggestions().iterator(); it.hasNext();) {
                 var s = it.next();
@@ -1068,6 +1209,26 @@ public class VideoService {
         if (job.getClips() != null) {
             job.getClips().clear();
         }
+        // Persist re-analysis options (length range, count, genre, focus, avoid ranges)
+        Map<String, Object> opt = new LinkedHashMap<>();
+        boolean avoidShown = true;
+        if (options != null) {
+            opt.putAll(options);
+            if (options.get("avoidShown") instanceof Boolean b) avoidShown = b;
+        }
+        if (avoidShown && !avoidRanges.isEmpty()) {
+            List<List<Double>> ranges = new ArrayList<>();
+            for (double[] r : avoidRanges) ranges.add(List.of(r[0], r[1]));
+            opt.put("avoidRanges", ranges);
+        } else if (!avoidShown) {
+            opt.remove("avoidRanges");
+        }
+        try {
+            job.setAnalysisOptionsJson(opt.isEmpty() ? null : mapper.writeValueAsString(opt));
+        } catch (Exception e) {
+            warn("[VideoService] Failed to serialize analysis options: " + e.getMessage());
+        }
+        renderRecordRepo.deleteByJobId(jobId);
         job.setStatus(JobStatus.ANALYZING);
         job.setErrorMessage(null);
         jobRepo.persist(job);
@@ -1111,6 +1272,7 @@ public class VideoService {
             job.getSuggestions().clear();
             info("[VideoService] finalizeTranscription: cleared old suggestions");
         }
+        renderRecordRepo.deleteByJobId(jobId);
         job.setStatus(JobStatus.ANALYZING);
         jobRepo.persist(job);
         info("[VideoService] finalizeTranscription: job " + jobId + " set to ANALYZING");

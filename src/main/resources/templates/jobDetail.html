@@ -26,6 +26,8 @@
             <div class="buttons">
                 {#if job.status.name != 'UPLOADED'}
                 <a class="button is-light is-small" href="/job/{job.id}/timeline">Timeline</a>
+                <a class="button is-primary is-light is-small" href="/job/{job.id}/studio">Studio</a>
+                <a class="button is-light is-small" href="/job/{job.id}/studio/native">Native Studio</a>
                 {/if}
                 {#if suggestionCount > 0}
                 <a class="button is-link is-light is-small" href="/job/{job.id}/moments">Moment Explorer</a>

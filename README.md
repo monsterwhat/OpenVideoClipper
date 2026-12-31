@@ -104,7 +104,14 @@ UPLOADED → TRANSCRIBING → TRANSCRIPTION_REVIEW → ANALYZING → SUGGESTIONS
 | `VideoClippingService` | FFmpeg wrapper — audio extraction, duration probing, clip cutting |
 | `TranscriptionChunkBatchService` | Batches chunk DB writes for streaming transcription performance |
 | `SettingsService` / `SetupService` | Config persistence (Ollama URL, model, provider, analysis params) |
-| `PrerequisiteService` | Startup checks for Python, FFmpeg, torch, transformers, soundfile |
+| `PrerequisiteService` | Startup checks for Python, FFmpeg, torch, transformers, soundfile, audio events |
+| `StudioController` / `StudioService` | Studio boot JSON, edit-config persistence, assets, brand kits, re-analysis, AI coach/translate endpoints |
+| `RenderService` / `RenderCommandBuilder` / `AssSubtitleBuilder` | Native FFmpeg studio renderer: 9 ASS caption templates, reframe/split, looks, overlays, timeline pieces, transitions, audio enhance/music ducking, MP4/WebM + SRT + cover |
+| `FaceTrackService` + `scripts/track_faces.py` | Optional OpenCV face tracking for auto-reframe (falls back to center crop) |
+| `AiStudioService` | Local-LLM AI coach (tips, hooks, trim, platform copy), caption translation (10 languages), caption restyle |
+| `LocalClipScorer` / `ClipAutoStyle` | Offline clip scorer fallback and keyword/emoji auto-style (heuristics ported from Clipmint, MIT) |
+| `YtDlpImportService` | Server-side link import via yt-dlp (downloaded per OS/arch into storage tools dir on first use) |
+| `SubtitleImportService` / `SubtitleParser` | SRT/VTT import directly into transcript chunks (skips transcription) |
 
 ### Python Scripts (`scripts/`)
 
@@ -114,15 +121,20 @@ UPLOADED → TRANSCRIBING → TRANSCRIPTION_REVIEW → ANALYZING → SUGGESTIONS
 | `transcribe_faster_whisper.py` | Streaming transcription with Faster-Whisper (CTranslate2, model configurable) |
 | `detect_scenes.py` | Scene-cut detection via PySceneDetect |
 | `analyze_audio.py` | Optional AudioSet audio-event detection via transformers AST (`MIT/ast-finetuned-audioset-10-10-0.4593`) |
+| `diarize_speakers.py` | Optional speaker diarization via pyannote.audio |
+| `track_faces.py` | Optional OpenCV face tracking for auto-reframe (falls back to center crop) |
 
 ### Data Model (SQLite)
 
 - **VideoJob** — central entity: file path, status, transcription text, word timestamps, duration
 - **TranscriptionChunk** — indexed chunks from streaming transcription (for live display + editing)
-- **ClipSuggestion** — AI-generated moment suggestions with time range, title, reason, confidence, locked/selected state, plus moment score breakdown
+- **ClipSuggestion** — AI-generated moment suggestions with time range, title, reason, confidence, locked/selected state, moment score breakdown, `editConfig` (studio edit JSON), `aiMeta` (virality rubric, evidence, weaknesses, hook, caption, hashtags, keywords, emojis, local score, coach, translations)
 - **AnalysisEvent** — timestamped analysis signals by type (`audio`, `vision`, `speaker`) used by the timeline, LLM context and moment scoring
 - **SceneBoundary** — detected scene cut boundaries
 - **Clip** — final generated video clip file reference
+- **BrandKit** — saved brand profiles (logo, position/size/opacity, CTA, caption/look defaults)
+- **JobAsset** — per-job uploaded assets (music, B-roll, logo, sfx) under the job storage directory
+- **RenderRecord** — native FFmpeg render status/progress/outputs (MP4/WebM, SRT, cover PNG)
 
 ---
 
@@ -213,6 +225,34 @@ After installation, pull a model:
 ollama pull qwen2.5
 ```
 
+### Studio & Clipmint-parity features
+
+OVC has two studio experiences that share the same server-side edit-config JSON:
+
+- **Wrapped Studio** (`/job/{id}/studio`) — a MIT-licensed Clipmint v1.9.2 client editor subset vendored under
+  `/studio/` and bridged to OVC jobs (`studio/ovc-bridge.js`). Gives the full browser editor (9 animated caption
+  templates, face tracking reframe, timeline pieces, smart edits, overlays/B-roll, looks, brand kits, AI coach panel,
+  transcript studio, browser WebCodecs export). Clipmint's Whisper stack and cloud AI keys are **not** bundled; OVC
+  supplies the video, transcript and suggestions and autosaves edits back to the job. See `THIRD_PARTY_NOTICES.md`
+  and `studio/NOTICE.md`.
+- **Native Studio** (`/job/{id}/studio/native`) — built with OVC's Bulma + vanilla JS stack. Live caption/layout
+  preview, caption template/colors/keywords/emojis, word editing, translation, layout/aspect/split screen, look
+  presets/sliders, overlays/elements, B-roll, music with auto-ducking, voice enhance, logo/CTA, brand kits, timeline
+  pieces (split/speed/volume), AI coach, re-analysis controls, and a server-side **FFmpeg render** (H.264/AAC MP4 or
+  VP9/Opus WebM + SRT sidecar + cover PNG) with progress polling.
+- **AI features (local LLM only via Ollama/Bionic)** — virality rubric (virality 0-99 with hook/flow/value/trend,
+  evidence, weaknesses, hook title, caption, hashtags, keywords, emojis), offline local scorer fallback, keyword/emoji
+  auto-style, AI coach (tips, 3 hook variants, trim suggestion, copy for TikTok/Reels/Shorts/LinkedIn/X), caption
+  translation to 10 languages, and re-analysis with length range/count/genre/focus/avoid-shown controls.
+- **Inputs** — upload/local file, yt-dlp link import (YouTube/Twitch etc.; yt-dlp is downloaded on first use into the
+  storage `tools/` directory, updated at most daily, old downloads cleaned after 3 days), and SRT/VTT subtitle import
+  (upload alongside a video or post to `/api/jobs/{id}/subtitles`) which skips transcription.
+- **Fonts** — caption styles use bundled OFL woff2 fonts in `/studio/fonts/` for browser preview; native ASS rendering
+  maps templates to widely available system fonts (Arial Black, Impact, Segoe UI, Comic Sans MS) so no font install is
+  required. Install the OFL fonts locally if you want exact glyph parity.
+- **Prerequisites for native render** — FFmpeg with libass/libx264 (and libvpx/libopus for WebM) on PATH. Face tracking
+  is optional (`pip install opencv-python`); when unavailable it logs a warning and uses center crop.
+
 ### Development
 
 ```bash
@@ -221,6 +261,16 @@ run-dev.bat
 # → http://localhost:9100
 ```
 
+### Tests
+
+```bash
+mvn test                       # JUnit unit tests (ASS builder, render command builder, scorer, parsers, config)
+```
+
+- Playwright smoke test: `tests/studio-smoke.mjs` with `tests/fixture.mp4` + `tests/fixture.srt`
+  (run in CI via `.github/workflows/studio-smoke.yml`; needs `cd tests && npm install && npx playwright install chromium`).
+- See `docs/CLIPMINT-PLAN.md` for the parity plan/matrix and `docs/CLIPMINT-PARITY-STATUS.md` for status.
+
 ### Build Uber-Jar
 
 ```bash
@@ -228,16 +278,16 @@ run-dev.bat
 build-uberjar.bat
 
 # Run
-java -jar target/ovc-1.2.0-runner.jar
+java -jar target/ovc-1.3.0-runner.jar
 ```
 
 ### First Run
 
 1. Open `http://localhost:9100`
-2. Setup page checks prerequisites and configures storage path, Ollama URL, model, and transcription provider
-3. Upload a video or select a local file
+2. Setup page checks prerequisites and configures storage path, Ollama/Bionic LLM provider, model, transcription provider and optional audio event analysis
+3. Upload a video (optionally with SRT/VTT subtitles), select a local file, or paste a video link
 4. Watch the live transcription stream, review/edit, then proceed to AI analysis
-5. Select clips and export
+5. Review suggestions in Moment Explorer, open a clip in Studio (wrapped or native), edit and export
 
 ---
 
@@ -278,38 +328,40 @@ OpenVideoClipper/
 ├── pom.xml                          # Maven config (Quarkus 3.38, Java 25, SQLite, Qute)
 ├── run-dev.bat                      # Dev server launcher
 ├── build-uberjar.bat                # Production build script
-├── scripts/                         # Python transcription/detection backends
+├── scripts/                         # Python transcription/detection/tracking backends
 │   ├── transcribe_parakeet.py
 │   ├── transcribe_faster_whisper.py
 │   ├── detect_scenes.py
+│   ├── analyze_audio.py
+│   ├── diarize_speakers.py
+│   ├── track_faces.py
+│   ├── check-clipmint-upstream.ps1
 │   └── requirements.txt
 ├── src/main/java/com/openvideoclipper/
 │   ├── OvcApplication.java          # Quarkus entry point
-│   ├── DatabaseInitializer.java     # SQLite DB setup
+│   ├── DatabaseInitializer.java     # SQLite DB migrations
 │   ├── config/                      # OvcConfig, StorageConfig
-│   ├── entity/                      # VideoJob, Clip, ClipSuggestion, etc.
+│   ├── entity/                      # VideoJob, ClipSuggestion, BrandKit, JobAsset, RenderRecord, etc.
 │   ├── repository/                  # Panache repositories
-│   ├── rest/OvcController.java      # All HTTP routes + HTMX fragments
+│   ├── rest/OvcController.java      # Main HTTP routes + HTMX fragments
+│   ├── rest/StudioController.java   # Studio API, assets, brand kits, AI, renders, imports
 │   ├── service/                     # Business logic layer
 │   │   ├── VideoService.java        # Core orchestrator
+│   │   ├── StudioService.java, AiStudioService.java, YtDlpImportService.java, SubtitleImportService.java
+│   │   ├── studio/                  # RenderService, RenderCommandBuilder, AssSubtitleBuilder, FaceTrackService, SfxLibrary
 │   │   ├── transcription/           # Provider abstraction (Parakeet, FasterWhisper)
-│   │   ├── analysis/                # AnalysisProvider interface + SceneCut
+│   │   ├── analysis/                # AnalysisProvider implementations
 │   │   └── VideoClippingService.java
 │   ├── processing/                  # JobExecutionManager, LLMProvider, factories
 │   └── utils/                       # StorageUtils, LogUtil
 ├── src/main/resources/
 │   ├── application.properties       # Quarkus + OVC config
-│   ├── templates/                   # Qute HTML templates
-│   │   ├── base.html                # Layout (Bulma)
-│   │   ├── index.html               # Job list
-│   │   ├── jobDetail.html           # Live job view (SSE)
-│   │   ├── suggestions.html         # Clip selection
-│   │   ├── transcription.html       # Transcript + suggestion spans
-│   │   ├── results.html             # Generated clips download
-│   │   ├── setup.html / settings.html
-│   │   └── fragments/               # HTMX partials
-│   └── META-INF/resources/          # Static assets (JS, CSS)
-│       ├── js/ovc.js, state.js, transcriptionKaraoke.js
-│       └── css/ovc.css, bulma.min.css
+│   ├── templates/                   # Qute HTML templates (incl. studioHost.html, studioNative.html)
+│   └── META-INF/resources/          # Static assets
+│       ├── js/                      # ovc.js, state.js, transcriptionKaraoke.js, studio-native.js
+│       ├── studio/                  # Vendored Clipmint editor subset (MIT) + ovc-bridge.js + NOTICE.md
+│       └── css/                     # ovc.css, bulma.min.css
+├── tests/                           # Playwright smoke script + fixture (CI only)
+├── docs/                            # Clipmint parity plan/status and upstream watch baseline
 └── target/                          # Build output (gitignored)
 ```

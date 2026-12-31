@@ -63,3 +63,14 @@
 - [x] **Advanced Timeline**: Show transcription, speaker labels, and events on a single timeline.
 - [x] **Analysis Progress**: Granular progress updates for each analysis step.
 - [x] **Moment Explorer**: Filterable view of scored highlights.
+
+### Phase 6: Clipmint Parity (two tracks, one data model)
+- [x] **P0 Licensing / plan**: LICENSE MIT (c) 2026 monsterwhat, `THIRD_PARTY_NOTICES.md`, `docs/CLIPMINT-PLAN.md`, `scripts/check-clipmint-upstream.ps1` + baseline.
+- [x] **P1 Data model + Studio API**: `ClipSuggestion.editConfig`/`aiMeta`, `BrandKit`, `JobAsset`, `RenderRecord`, SQLite migrations, boot JSON `/api/jobs/{id}/studio`, edit-config PUT, asset upload/serve, brand-kit CRUD, render endpoints.
+- [x] **P2 Track W wrapped Studio**: Clipmint v1.9.2 editor subset vendored under `/studio/` (no Whisper stack, no cloud AI), `ovc-bridge.js` boot/save, `/job/{id}/studio` host page, Open Studio buttons.
+- [x] **P3 Track N native renderer**: `AssSubtitleBuilder` (9 templates, keywords, emojis, hook/CTA, SRT), `RenderCommandBuilder` (aspect/reframe/split, looks+presets+bars, overlays/B-roll/logo, timeline pieces, xfade transitions, audio enhance + sidechain music ducking, SFX, progress bar), `RenderService` FFmpeg async + progress + MP4/WebM + SRT + cover; optional `track_faces.py` with center-crop fallback.
+- [x] **P4 AI parity**: virality rubric in `LLMHighlightService` (tolerant JSON), `aiMeta` persistence, `LocalClipScorer` fallback + local pick signal, `ClipAutoStyle` keyword/emoji fallback, AI Coach/translate/restyle endpoints, re-analysis controls (length/count/genre/focus/avoid), local fallback when LLM unavailable.
+- [x] **P5 Inputs**: yt-dlp server-side link import (tools dir download, daily update check, 3-day cleanup, progress), SRT/VTT subtitle import (upload page + job endpoint), transcription skip when transcript provided, render/asset cleanup on re-analyze/delete.
+- [x] **P6 Native Studio**: `/job/{id}/studio/native` with preview overlay, captions/layout/elements/look/audio/transcript/brand/coach/export/re-analyze tabs, transcript search + create clip from selection, save debounce, render progress/downloads.
+- [x] **P7 QA/CI/docs**: JUnit tests (ASS, render command builder, scorer/auto-style, edit config, subtitles, yt-dlp mapping), Playwright smoke script + fixture under `tests/`, `studio-smoke.yml` CI workflow (not executed locally), README/AGENTS/PARITY docs updated, upstream watch re-run.
+- Follow-ups: capture-native SFX scheduling is lightweight (hook pop only); face tracking is average-over-clip crop rather than continuous per-frame pan; wrapped studio deep link to specific clip works via `?clip=`.

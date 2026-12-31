@@ -60,6 +60,12 @@ sessions/
 # Internal planning docs
 PLAN.md
 
+# Node / Playwright test artifacts
+tests/node_modules/
+tests/package-lock.json
+studio-smoke-*.png
+test-results/
+
 # ── OpenCode / AI tooling ────────────────────────────────
 .omo/
 .codegraph/

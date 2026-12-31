@@ -39,6 +39,93 @@ public class DatabaseInitializer {
         migrateVideoJobsCheckConstraint();
         createSceneBoundariesTable();
         ensureAnalysisSchema();
+        ensureStudioSchema();
+    }
+
+    /** Studio schema: editConfig/aiMeta columns, brand_kits, job_assets, render_records, job media fields. */
+    private void ensureStudioSchema() {
+        try (Connection conn = dataSource.getConnection();
+             Statement stmt = conn.createStatement()) {
+            boolean hasEditConfig = false;
+            boolean hasAiMeta = false;
+            try (ResultSet cols = stmt.executeQuery("PRAGMA table_info(clip_suggestions)")) {
+                while (cols.next()) {
+                    String name = cols.getString("name");
+                    if ("editConfig".equalsIgnoreCase(name)) hasEditConfig = true;
+                    if ("aiMeta".equalsIgnoreCase(name)) hasAiMeta = true;
+                }
+            }
+            if (!hasEditConfig) {
+                stmt.execute("ALTER TABLE clip_suggestions ADD COLUMN editConfig TEXT");
+                info("[DB Migration] Added editConfig column to clip_suggestions");
+            }
+            if (!hasAiMeta) {
+                stmt.execute("ALTER TABLE clip_suggestions ADD COLUMN aiMeta TEXT");
+                info("[DB Migration] Added aiMeta column to clip_suggestions");
+            }
+
+            boolean hasOptions = false;
+            boolean hasMediaInfo = false;
+            try (ResultSet cols = stmt.executeQuery("PRAGMA table_info(video_jobs)")) {
+                while (cols.next()) {
+                    String name = cols.getString("name");
+                    if ("analysisOptionsJson".equalsIgnoreCase(name)) hasOptions = true;
+                    if ("mediaInfoJson".equalsIgnoreCase(name)) hasMediaInfo = true;
+                }
+            }
+            if (!hasOptions) {
+                stmt.execute("ALTER TABLE video_jobs ADD COLUMN analysisOptionsJson TEXT");
+                info("[DB Migration] Added analysisOptionsJson column to video_jobs");
+            }
+            if (!hasMediaInfo) {
+                stmt.execute("ALTER TABLE video_jobs ADD COLUMN mediaInfoJson TEXT");
+                info("[DB Migration] Added mediaInfoJson column to video_jobs");
+            }
+
+            stmt.execute("CREATE TABLE IF NOT EXISTS brand_kits (" +
+                "id blob NOT NULL, " +
+                "name varchar(120) NOT NULL, " +
+                "logoAssetId varchar(64), " +
+                "configJson TEXT, " +
+                "createdAt timestamp NOT NULL, " +
+                "updatedAt timestamp, " +
+                "PRIMARY KEY (id))");
+
+            stmt.execute("CREATE TABLE IF NOT EXISTS job_assets (" +
+                "id blob NOT NULL, " +
+                "job_id blob NOT NULL, " +
+                "kind varchar(24) NOT NULL, " +
+                "filename varchar(255) NOT NULL, " +
+                "storedPath varchar(1000) NOT NULL, " +
+                "mime varchar(128), " +
+                "size bigint, " +
+                "durationSeconds float, " +
+                "createdAt timestamp NOT NULL, " +
+                "PRIMARY KEY (id))");
+            stmt.execute("CREATE INDEX IF NOT EXISTS idx_ja_job ON job_assets (job_id)");
+
+            stmt.execute("CREATE TABLE IF NOT EXISTS render_records (" +
+                "id blob NOT NULL, " +
+                "job_id blob NOT NULL, " +
+                "suggestionId blob, " +
+                "status varchar(16) NOT NULL, " +
+                "format varchar(16), " +
+                "resolution varchar(32), " +
+                "outputPath varchar(1000), " +
+                "srtPath varchar(1000), " +
+                "coverPath varchar(1000), " +
+                "errorMessage varchar(2000), " +
+                "progress integer, " +
+                "fileSize bigint, " +
+                "createdAt timestamp NOT NULL, " +
+                "startedAt timestamp, " +
+                "completedAt timestamp, " +
+                "PRIMARY KEY (id))");
+            stmt.execute("CREATE INDEX IF NOT EXISTS idx_rr_job ON render_records (job_id)");
+            info("[DB Migration] studio tables ensured");
+        } catch (Exception e) {
+            error("[DB Migration] Failed to ensure studio schema: " + e.getMessage(), e);
+        }
     }
 
     /**

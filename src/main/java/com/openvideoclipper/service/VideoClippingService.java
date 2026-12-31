@@ -141,6 +141,79 @@ public class VideoClippingService {
         }
     }
 
+    /**
+     * Probes width, height, fps and duration via ffprobe. Returns sensible
+     * defaults when the probe fails (caller logs the reason).
+     */
+    public java.util.Map<String, Object> probeMediaInfo(Path videoPath) {
+        java.util.Map<String, Object> info = new java.util.LinkedHashMap<>();
+        double duration = 0;
+        int width = 0;
+        int height = 0;
+        double fps = 0;
+        try {
+            List<String> cmd = List.of(
+                findFfprobe(), "-v", "error",
+                "-select_streams", "v:0",
+                "-show_entries", "stream=width,height,r_frame_rate:format=duration",
+                "-of", "json",
+                videoPath.toAbsolutePath().toString()
+            );
+            ProcessBuilder pb = new ProcessBuilder(cmd);
+            pb.redirectErrorStream(true);
+            Process p = pb.start();
+            StringBuilder output = new StringBuilder();
+            try (var reader = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    output.append(line).append("\n");
+                }
+            }
+            boolean done = p.waitFor(30, TimeUnit.SECONDS);
+            if (done && p.exitValue() == 0) {
+                var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+                var root = mapper.readTree(output.toString());
+                var streams = root.get("streams");
+                if (streams != null && streams.isArray() && !streams.isEmpty()) {
+                    var s = streams.get(0);
+                    width = s.path("width").asInt(0);
+                    height = s.path("height").asInt(0);
+                    String rate = s.path("r_frame_rate").asText("");
+                    if (rate.contains("/")) {
+                        String[] parts = rate.split("/");
+                        try {
+                            double num = Double.parseDouble(parts[0]);
+                            double den = Double.parseDouble(parts[1]);
+                            if (den > 0) fps = num / den;
+                        } catch (NumberFormatException nfe) {
+                            error("[VideoClippingService] Could not parse frame rate '" + rate + "': " + nfe.getMessage());
+                        }
+                    }
+                }
+                var format = root.get("format");
+                if (format != null) {
+                    duration = format.path("duration").asDouble(0);
+                }
+            } else {
+                error("[VideoClippingService] ffprobe media info failed for " + videoPath
+                    + (done ? " (exit " + p.exitValue() + ")" : " (timeout)"));
+            }
+        } catch (Exception e) {
+            error("[VideoClippingService] Failed to probe media info for " + videoPath + ": " + e.getMessage(), e);
+        }
+        if (duration <= 0) duration = getVideoDuration(videoPath);
+        if (width <= 0 || height <= 0) {
+            width = 1280;
+            height = 720;
+        }
+        if (fps <= 0) fps = 30.0;
+        info.put("width", width);
+        info.put("height", height);
+        info.put("fps", Math.round(fps * 100.0) / 100.0);
+        info.put("duration", duration);
+        return info;
+    }
+
     public double getVideoDuration(Path videoPath) {
         try {
             List<String> cmd = List.of(

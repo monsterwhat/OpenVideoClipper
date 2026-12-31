@@ -175,6 +175,9 @@ public class OvcController {
     @Inject
     StorageBrowseService storageBrowseService;
 
+    @Inject
+    SubtitleImportService subtitleImportService;
+
     // ─── Routes ───────────────────────────────────────────
 
     @GET
@@ -556,7 +559,8 @@ public class OvcController {
     @Path("api/upload")
     @Consumes(MediaType.MULTIPART_FORM_DATA)
     @Produces(MediaType.APPLICATION_JSON)
-    public Response handleUploadApi(@RestForm("file") FileUpload fileUpload) {
+    public Response handleUploadApi(@RestForm("file") FileUpload fileUpload,
+                                    @RestForm("subtitles") FileUpload subtitlesUpload) {
         if (fileUpload == null || fileUpload.filePath() == null || fileUpload.fileName() == null || fileUpload.fileName().isBlank()) {
             return Response.status(400).entity(Map.of("error", "No file selected")).build();
         }
@@ -575,11 +579,26 @@ public class OvcController {
             }
 
             UUID jobId = job.getId();
-            videoService.processVideo(jobId);
-            return Response.ok(Map.of(
-                "jobId", jobId.toString(),
-                "redirect", "/job/" + jobId
-            )).build();
+            boolean subtitlesImported = false;
+            if (subtitlesUpload != null && subtitlesUpload.filePath() != null
+                    && subtitlesUpload.fileName() != null && !subtitlesUpload.fileName().isBlank()) {
+                try (InputStream subIn = Files.newInputStream(subtitlesUpload.filePath())) {
+                    subtitleImportService.importSubtitles(jobId, subtitlesUpload.fileName(), subIn);
+                    subtitlesImported = true;
+                } catch (Exception subErr) {
+                    warn("[OvcController] Subtitle import with upload failed: " + subErr.getMessage());
+                    return Response.status(400).entity(Map.of("error",
+                        "Subtitle import failed: " + subErr.getMessage())).build();
+                }
+            }
+            if (!subtitlesImported) {
+                videoService.processVideo(jobId);
+            }
+            Map<String, Object> resp = new LinkedHashMap<>();
+            resp.put("jobId", jobId.toString());
+            resp.put("redirect", "/job/" + jobId);
+            resp.put("subtitlesImported", subtitlesImported);
+            return Response.ok(resp).build();
         } catch (Exception e) {
             error("[OvcController] API upload failed: " + e.getMessage(), e);
             return Response.serverError().entity(Map.of("error",
@@ -1091,8 +1110,20 @@ public class OvcController {
     @Path("job/{id}/re-analyze")
     @Consumes(MediaType.APPLICATION_FORM_URLENCODED)
     @Produces(MediaType.APPLICATION_JSON)
-    public Response reanalyzeVideo(@PathParam("id") UUID jobId, @FormParam("prompt") String prompt) {
-        videoService.reanalyzeVideo(jobId, prompt);
+    public Response reanalyzeVideo(@PathParam("id") UUID jobId,
+                                   @FormParam("prompt") String prompt,
+                                   @FormParam("minLen") String minLen,
+                                   @FormParam("maxLen") String maxLen,
+                                   @FormParam("count") String count,
+                                   @FormParam("genre") String genre,
+                                   @FormParam("avoidShown") String avoidShown) {
+        Map<String, Object> options = new LinkedHashMap<>();
+        if (minLen != null && !minLen.isBlank()) options.put("minLen", parseOrDefault(minLen, 15));
+        if (maxLen != null && !maxLen.isBlank()) options.put("maxLen", parseOrDefault(maxLen, 90));
+        if (count != null && !count.isBlank()) options.put("count", parseOrDefault(count, 0));
+        if (genre != null && !genre.isBlank()) options.put("genre", genre.trim());
+        if (avoidShown != null) options.put("avoidShown", "true".equalsIgnoreCase(avoidShown));
+        videoService.reanalyzeVideo(jobId, prompt, options);
         return Response.ok(Map.of("success", true))
             .header("HX-Redirect", "/job/" + jobId + "/suggestions")
             .build();

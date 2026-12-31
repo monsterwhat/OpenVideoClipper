@@ -457,4 +457,48 @@ public class OvcConfig {
         try { Files.createDirectories(p); } catch (IOException ignored) {}
         return p;
     }
+
+    public Path getProjectAssetsPath(UUID jobId) {
+        Path p = storagePath.resolve(jobId.toString()).resolve("assets");
+        createDirs(p);
+        return p;
+    }
+
+    public Path getProjectRendersPath(UUID jobId) {
+        Path p = storagePath.resolve(jobId.toString()).resolve("renders");
+        createDirs(p);
+        return p;
+    }
+
+    public Path getProjectTrackingPath(UUID jobId) {
+        Path p = storagePath.resolve(jobId.toString()).resolve("tracking");
+        createDirs(p);
+        return p;
+    }
+
+    public Path getBrandsPath() {
+        Path p = storagePath.resolve("brands");
+        createDirs(p);
+        return p;
+    }
+
+    public Path getToolsPath() {
+        Path p = storagePath.resolve("tools");
+        createDirs(p);
+        return p;
+    }
+
+    public Path getDownloadsPath() {
+        Path p = storagePath.resolve("downloads");
+        createDirs(p);
+        return p;
+    }
+
+    private static void createDirs(Path p) {
+        try {
+            Files.createDirectories(p);
+        } catch (IOException e) {
+            error("Failed to create directory " + p + ": " + e.getMessage(), e);
+        }
+    }
 }

@@ -27,7 +27,8 @@ public class MomentScoringService {
     public record MomentScore(double score, Map<String, Double> contributions) {}
 
     // Weights sum to 1.0. Missing signals simply contribute 0.
-    private static final double W_LLM = 0.45;
+    private static final double W_LLM = 0.38;
+    private static final double W_LOCAL = 0.07;
     private static final double W_LAUGHTER = 0.08;
     private static final double W_CHEERING = 0.06;
     private static final double W_EXCITEMENT = 0.09;
@@ -39,6 +40,7 @@ public class MomentScoringService {
     private static final Map<String, String> SIGNAL_LABELS = new LinkedHashMap<>();
     static {
         SIGNAL_LABELS.put("llm_confidence", "LLM confidence");
+        SIGNAL_LABELS.put("local_pick", "Local score");
         SIGNAL_LABELS.put("laughter", "Laughter");
         SIGNAL_LABELS.put("cheering", "Cheering");
         SIGNAL_LABELS.put("excitement", "Excitement");
@@ -86,6 +88,9 @@ public class MomentScoringService {
 
         Map<String, Double> contrib = new LinkedHashMap<>();
         putContribution(contrib, "llm_confidence", W_LLM * llmConfidence);
+
+        double localPick = LocalClipScorer.localPickSignal(words, start, end);
+        putContribution(contrib, "local_pick", W_LOCAL * localPick);
 
         double laughter = LAUGHTER.matcher(windowText).find() ? 1.0 : 0.0;
         putContribution(contrib, "laughter", W_LAUGHTER * laughter);

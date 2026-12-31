@@ -26,6 +26,14 @@
                     </div>
                 </div>
 
+                <div class="field" style="margin-top: 14px;">
+                    <label class="label is-small" for="subtitles-input">Optional subtitles (SRT/VTT)</label>
+                    <div class="control">
+                        <input class="input is-small" type="file" id="subtitles-input" accept=".srt,.vtt,text/plain">
+                    </div>
+                    <p class="help">Provide an SRT/VTT file to skip transcription and use these subtitles as the transcript.</p>
+                </div>
+
                 <!-- Upload Button -->
                 <div class="has-text-centered" style="margin-top: 20px;">
                     <button class="button is-primary is-large" id="upload-btn" disabled style="min-width: 220px;">
@@ -48,6 +56,30 @@
                     {error}
                 </div>
                 {/if}
+
+                <div class="box" id="link-import-box" style="margin-top: 20px;">
+                    <h2 class="title is-6 mb-2">Or import from a link (YouTube, Twitch, …)</h2>
+                    <p class="help mb-2">Uses <code>yt-dlp</code>, downloaded on first use into your storage tools folder (never bundled).</p>
+                    <div class="field has-addons">
+                        <div class="control is-expanded">
+                            <input class="input is-small" type="url" id="link-url-input" placeholder="https://www.youtube.com/watch?v=...">
+                        </div>
+                        <div class="control">
+                            <div class="select is-small">
+                                <select id="link-quality-input">
+                                    <option value="1080">1080p</option>
+                                    <option value="720">720p</option>
+                                    <option value="best">Best</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div class="control">
+                            <button class="button is-info is-small" id="link-import-btn" type="button">Import link</button>
+                        </div>
+                    </div>
+                    <div id="link-import-status" class="is-size-7 has-text-grey" style="margin-top: 8px;"></div>
+                    <progress class="progress is-small is-info" id="link-import-bar" value="0" max="100" style="display:none;margin-top:6px;"></progress>
+                </div>
             </div>
 
             <!-- Upload Progress Area (shown during upload) -->
@@ -273,6 +305,10 @@
         var xhr = new XMLHttpRequest();
         var formData = new FormData();
         formData.append('file', file);
+        var subsInput = document.getElementById('subtitles-input');
+        if (subsInput && subsInput.files && subsInput.files[0]) {
+            formData.append('subtitles', subsInput.files[0]);
+        }
 
         var startTime = Date.now();
         var lastLoaded = 0;
@@ -309,6 +345,10 @@
                         document.getElementById('upload-progress-label').textContent = 'Upload complete!';
                         document.getElementById('upload-progress-label').className = 'has-text-weight-bold has-text-success';
 
+                        if (resp.subtitlesImported) {
+                            window.location.href = '/job/' + resp.jobId;
+                            return;
+                        }
                         // Transition to processing immediately
                         transitionToProcessing(resp.jobId, file.name, file.size, file.type);
                     } else if (resp.error) {
@@ -839,6 +879,85 @@
         d.textContent = text;
         return d.innerHTML;
     }
+})();
+
+(function() {
+    var btn = document.getElementById('link-import-btn');
+    if (!btn) return;
+    var urlInput = document.getElementById('link-url-input');
+    var qualityInput = document.getElementById('link-quality-input');
+    var statusEl = document.getElementById('link-import-status');
+    var bar = document.getElementById('link-import-bar');
+    var timer = null;
+
+    function poll(importId) {
+        fetch('/api/import/link/' + encodeURIComponent(importId))
+            .then(function(r) { return r.json(); })
+            .then(function(s) {
+                if (!s || s.error && !s.status) {
+                    btn.disabled = false;
+                    statusEl.textContent = (s && s.error) || 'Import failed';
+                    return;
+                }
+                bar.style.display = 'block';
+                bar.value = s.progress || 0;
+                statusEl.textContent = s.message || s.status || '';
+                if (s.status === 'COMPLETED' && s.jobId) {
+                    statusEl.textContent = 'Download complete - opening job...';
+                    window.location.href = '/job/' + s.jobId;
+                    return;
+                }
+                if (s.status === 'FAILED') {
+                    btn.disabled = false;
+                    statusEl.className = 'is-size-7 has-text-danger';
+                    statusEl.textContent = s.error || s.message || 'Import failed';
+                    return;
+                }
+                timer = setTimeout(function() { poll(importId); }, 1500);
+            })
+            .catch(function(err) {
+                console.warn('[link-import] poll failed:', err);
+                timer = setTimeout(function() { poll(importId); }, 2500);
+            });
+    }
+
+    btn.addEventListener('click', function() {
+        var url = (urlInput.value || '').trim();
+        if (!/^https?:\/\//i.test(url)) {
+            statusEl.className = 'is-size-7 has-text-danger';
+            statusEl.textContent = 'Paste a full link starting with https://';
+            return;
+        }
+        btn.disabled = true;
+        statusEl.className = 'is-size-7 has-text-grey';
+        statusEl.textContent = 'Starting import...';
+        bar.style.display = 'block';
+        bar.value = 0;
+        var body = new URLSearchParams();
+        body.set('url', url);
+        body.set('quality', qualityInput.value);
+        fetch('/api/import/link', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: body.toString()
+        })
+        .then(function(r) { return r.json(); })
+        .then(function(s) {
+            if (s && s.id) {
+                poll(s.id);
+            } else {
+                btn.disabled = false;
+                statusEl.className = 'is-size-7 has-text-danger';
+                statusEl.textContent = (s && s.error) || 'Could not start import';
+            }
+        })
+        .catch(function(err) {
+            console.warn('[link-import] start failed:', err);
+            btn.disabled = false;
+            statusEl.className = 'is-size-7 has-text-danger';
+            statusEl.textContent = 'Could not start import';
+        });
+    });
 })();
 </script>
 {/}

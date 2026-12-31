@@ -51,7 +51,9 @@
                     hx-swap="outerHTML">
                 {#if m.suggestion.isLocked}Unlock{#else}Lock{/if}
             </button>
-            <a class="button is-small is-light" href="/job/{jobId}/suggestions">Open in Clip Selection</a>
+            <a class="button is-small is-primary is-light" href="/job/{jobId}/studio?clip={m.suggestion.id}">Open in Studio</a>
+            <a class="button is-small is-light" href="/job/{jobId}/studio/native?clip={m.suggestion.id}">Native Studio</a>
+            <a class="button is-small is-light" href="/job/{jobId}/suggestions">Clip Selection</a>
         </div>
     </div>
 </div>

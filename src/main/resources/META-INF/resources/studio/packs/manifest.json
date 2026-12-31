@@ -1,0 +1,26 @@
+﻿{
+    "face/face_detection_full.binarypb":  {
+                                              "size":  207,
+                                              "parts":  [
+                                                            "packs/face_face_detection_full.binarypb.part0.txt"
+                                                        ]
+                                          },
+    "face/face_detection_full_range_sparse.tflite":  {
+                                                         "size":  680736,
+                                                         "parts":  [
+                                                                       "packs/face_face_detection_full_range_sparse.tflite.part0.txt"
+                                                                   ]
+                                                     },
+    "face/face_detection_short.binarypb":  {
+                                               "size":  208,
+                                               "parts":  [
+                                                             "packs/face_face_detection_short.binarypb.part0.txt"
+                                                         ]
+                                           },
+    "face/face_detection_short_range.tflite":  {
+                                                   "size":  229032,
+                                                   "parts":  [
+                                                                 "packs/face_face_detection_short_range.tflite.part0.txt"
+                                                             ]
+                                               }
+}

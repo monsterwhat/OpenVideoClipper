@@ -1,0 +1,35 @@
+{#include base.html}
+{#pageTitle}Studio - {job.originalFilename}{/}
+
+{#content}
+<div class="level mb-3">
+    <div class="level-left">
+        <div>
+            <h1 class="title is-5 mb-1">Studio &mdash; {job.originalFilename}</h1>
+            <p class="is-size-7 has-text-grey">
+                Wrapped Clipmint editor (MIT, &copy; 2026 Bennett Church) bridged to OVC job data.
+                Edits autosave to the job; exports run in your browser.
+            </p>
+        </div>
+    </div>
+    <div class="level-right">
+        <div class="buttons">
+            <a class="button is-small is-light" href="/job/{job.id}">Job Detail</a>
+            <a class="button is-small is-light" href="/job/{job.id}/studio/native">Native Studio</a>
+            <a class="button is-small is-light" href="/job/{job.id}/suggestions">Suggestions</a>
+            <a class="button is-small is-light" href="/job/{job.id}/timeline">Timeline</a>
+        </div>
+    </div>
+</div>
+
+<div class="studio-host-frame">
+    <iframe id="studio-frame" src="{studioSrc}" title="OVC Studio"
+            allow="autoplay; fullscreen; clipboard-write"></iframe>
+</div>
+
+<style>
+.studio-host-frame { position: relative; width: 100%; height: calc(100vh - 190px); min-height: 620px; border-radius: 10px; overflow: hidden; border: 1px solid #2a2a4a; background: #0e100f; }
+.studio-host-frame iframe { width: 100%; height: 100%; border: 0; display: block; }
+</style>
+{/}
+{/include}

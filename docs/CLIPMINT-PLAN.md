@@ -1,0 +1,151 @@
+# Clipmint Parity Plan for OpenVideoClipper
+
+Owner-approved direction (2026-12-30): rebuild Clipmint's whole capability set inside OpenVideoClipper's own
+stack (Java 25 / Quarkus 3.38 / Qute + HTMX + Bulma + our own vanilla JS / FFmpeg / Python / SQLite / local LLM
+via LlmClient). Where re-implementing a UI part is not yet practical, we MAY **wrap** Clipmint's MIT-licensed
+client UI (vendored under OVC's `/studio/`) bridged to OVC job data. Upstream `bennettc1213/clipmint-app` is
+MIT (c) 2026 Bennett Church (BencStudio) — attribution required in `THIRD_PARTY_NOTICES.md`.
+
+This file is the working plan. Copy it into the repo as `docs/CLIPMINT-PARITY-PLAN.md` (or root `CLIPMINT-PLAN.md`).
+
+## 0. Upstream watch (keep checking their things)
+
+Baseline verified 2026-12-30:
+- Repo: `bennettc1213/clipmint-app`, MIT, default branch `main`
+- Latest release/commit: **v1.9.2**, commit `5960cf903717b32a4771d1bc0f795efb155c4994` (2026-12-29T16:44:46Z), `pushed_at` 2026-12-29T16:44:46Z
+- Open issues: #1 audio not catching; #4 support local/CLI AI providers (OVC already has this); #5 transcription freezes
+- Open PRs: #2 ClipMint Studio companion (Antigravity/Colab T4 rendering); #3 paste-a-link via local companion server
+- Stars/forks at check: 159 / 33
+
+Watch procedure:
+- Add `scripts/check-clipmint-upstream.ps1` (no browser, just GitHub REST via `Invoke-RestMethod`) that prints latest commit SHA,
+  commits since baseline, latest release, open issues/PRs; optionally updates a baseline file `docs/clipmint-upstream.txt`.
+- Re-run the watch **before every phase gate** and before claiming parity. Triage anything new into the parity matrix below.
+- Reference copy of their source for study: `C:\Users\alvar\AppData\Local\Temp\opencode\clipmint-analysis\`
+  (`web_app.js`, `web_index.html`, `web_ui.js`, `desktop_linkfetch.js`, `tests_web-smoke.mjs`, etc.). Never add that folder to the repo.
+
+## 1. Strategy
+
+Two tracks, one data model:
+
+- **Track W — Wrap UI (fast parity).** Vendor Clipmint's client editor (MIT, attribution kept) under OVC static
+  resources `/studio/` — only the editor runtime, NOT their Whisper stack. Bridge script boots it from OVC job data and
+  saves edits/exports. Gives all visual editor features inside OVC quickly.
+- **Track N — Native engine (our system).** Java/FFmpeg render engine, ASS captions, face-tracking reframe, overlays,
+  looks, audio, timeline edits, AI parity via `LlmClient`, yt-dlp import, native Qute/HTMX Studio pages for common flows.
+
+Both tracks read/write the same server-side edit config JSON so wrapped and native exports stay consistent.
+
+## 2. Architecture
+
+Server is the source of truth: jobs, transcript chunks/words, analysis, suggestions, edit configs, brand kits, assets, renders.
+
+Studio API (all under OVC controller or a new resource):
+- `GET  /job/{id}/studio` — OVC page hosting the wrapped Studio (or redirect to `/studio/index.html?job={id}`); link from job detail, suggestions, moments, timeline, results.
+- `GET  /api/jobs/{id}/studio` — boot JSON: job meta (id, title, duration, width, height, fps), video URL (range streaming exists at `/job/{id}/video`), words `[{w,s,e}]`, segments `[{s,e,text}]`, suggestions with updatable fields + `aiMeta`, saved edit configs, brand kits, assets (music/broll/logo), SFX cues.
+- `PUT  /api/jobs/{id}/suggestions/{sid}/edit` — save edit config JSON (aspect, layout, caption template/settings/keywords/emojis, look, overlays, pieces/timeline, audio, export settings).
+- `POST /api/jobs/{id}/assets` — upload music / B-roll / logo; served via `GET /api/jobs/{id}/assets/{aid}`.
+- `GET/POST/PUT/DELETE /api/brand-kits` — logo watermark, position, size, opacity, end-card CTA, unlimited saved kits.
+- `POST /api/jobs/{id}/suggestions/{sid}/render` — native FFmpeg render (options: format mp4/webm, resolution, include SRT, cover); progress via existing SSE (`JobExecutionManager` analysis steps / job status) and `GET .../render/status`; download via `GET /api/clips/{cid}/download`.
+- AI: `POST /api/jobs/{id}/reanalyze` (length range, count, genre, focus prompt, avoid ranges), `POST /api/jobs/{id}/suggestions/{sid}/coach`, `POST .../translate`, `POST .../restyle` (auto keywords/emojis), `GET /job/{id}/moments` filters unchanged.
+- Inputs: `POST /api/import/link` (yt-dlp), `POST /api/import/subtitles` (SRT/VTT → transcript chunks).
+
+Data model (Hibernate + `DatabaseInitializer` migrations):
+- `ClipSuggestion`: add `editConfig` (TEXT JSON), `aiMeta` (TEXT JSON), `hookText`, `caption`, `hashtags`, `keywords`, `emojis`, `integrity` fields as JSON or columns (`virality`, `hookScore`, `flowScore`, `valueScore`, `trendScore`, `evidenceJson`, `weaknessesJson`).
+- New `BrandKit` entity (name, logoSha/asset ref, position, sizePx/opacity, ctaText, createdAt).
+- New `JobAsset` entity (jobId, kind: music|broll|logo|sfx, filename, mime, size, duration) stored under the project storage dir.
+- Optional `RenderRecord`/fields on `Clip` (format, status, error, srtPath, coverPath).
+- JobStatus/CHECK constraint changes need SQLite migration in `DatabaseInitializer`.
+
+Native rendering services:
+- `AssSubtitleBuilder` — words + template → ASS (9 templates ported as ASS styles/tags; fonts bundled OFL under `resources/fonts`).
+- `RenderCommandBuilder` (pure, unit-testable) — produces the FFmpeg `filter_complex` for aspect/reframe, captions, looks, overlays, timeline edits, transitions, audio graph.
+- `RenderService` — executes FFmpeg with `-progress`, tracks process via `JobExecutionManager`, writes outputs.
+- `FaceTrackService` + `scripts/track_faces.py` (optional MediaPipe/OpenCV; graceful skip → center/motion fallback) producing cached per-time crop centers.
+- `SfxLibrary` — tiny synthesized WAV assets (pop/ding/whoosh/impact) generated once (Python/FFmpeg) or built via `lavfi` sources.
+
+## 3. Phases & exit criteria
+
+| Phase | Work | Exit criteria |
+|---|---|---|
+| **P0** | LICENSE → MIT (c) 2026 monsterwhat; `THIRD_PARTY_NOTICES.md` (Clipmint MIT, OFL fonts, AST model, existing python deps); copy this plan into repo; upstream watch script. | `LICENSE` is MIT; notices exist; script prints baseline. |
+| **P1** | Data model + Studio JSON API + brand kits + asset uploads + save edit config. | `mvn test` + package pass; curl: boot JSON for a test job returns words/segments/suggestions; edit save round-trips; migrations applied on existing DB. |
+| **P2** | **Track W**: vendor Clipmint editor subset under `/studio/` (app.js, index.html, ui.js, packs.js, framereader.js, vendor/mp4-muxer.js, mp4box.min.js, face/*, face packs, fonts, icons; EXCLUDE worker.js, longaudio.js, web/models/*, whisper packs, transformers.min.js, ort/*); `ovc-bridge.js` boots from `/api/jobs/{id}/studio` (no upload, no Whisper), populates S state, opens results/editor; "Open Studio" buttons on job pages; attribution files (`studio/THIRD-PARTY-NOTICES.md`, Clipmint LICENSE). | Dev server serves `/studio/` 200; wrapped editor opens an OVC job's video + transcript + suggestions; editing + export work; no 404 static assets; curl checks. |
+| **P3** | **Track N** render engine: ASS captions (9 templates + keyword/emoji styling), reframe (9:16/1:1/16:9; face/motion/center; split-screen; webcam+gameplay layout presets 50/50–70/30), looks + 8 presets + cinematic bars, overlays/B-roll/logo, audio enhance/music ducking, timeline pieces (split/trim/speed 0.5–3x/volume/undo), jump cuts (pause/filler), transitions, SFX, hook title, progress bar; exports MP4 (1080p H.264/AAC), WebM, SRT, cover PNG; SSE progress. | JUnit tests for ASS + command builder + scorer; curl-triggered render on fixture job produces playable MP4 + SRT + cover; graceful fallback when face tracking unavailable. |
+| **P4** | AI parity: extraction prompt with virality rubric (virality 0–99 + hook/flow/value/trend + evidence + weaknesses + hook title + caption + hashtags + keywords + emojis, with calibration caps), tolerant parsing, persist `aiMeta`; local fallback scorer ported (HOOK_WORDS, pacing, filler, numbers, questions, avoid-list); auto-style keywords/emojis; AI coach (tips, 3 hooks, trim suggestion, platform copy TikTok/Reels/Shorts/LinkedIn/X); caption translation (10 langs, per-word map, revert); re-analyze controls (length, count, genre, focus, avoid); regenerate/start-over clears stale clips; Moment Explorer/suggestions show score ring, sub-scores, evidence, hook, copy buttons. | Works against Ollama and mock Bionic; tests for parsing/scorer; UI renders. |
+| **P5** | Inputs: yt-dlp link import service (download yt-dlp per OS/arch into storage tools dir, throttle updates, cleanup >3 days, 720p/1080p/best, progress); SRT/VTT subtitle import → transcript chunks → normal analysis; long/large-file robustness (MKV/WebM/OBS/fragmented MP4) checks; "new video clears old clips". | curl flow: link import creates job; subtitle import creates chunks; no leftover clip leakage on regeneration. |
+| **P6** | Native OVC Studio UI (Qute/HTMX/Bulma): everyday editor — captions edit/translate/template picker, reframe/layout presets, look, trim, brand kit, coach, export buttons; keyboard shortcuts (S split, Space play); keep wrapped Studio as "Advanced Studio" until native parity; transcript studio search → create clip; transcript drawer. | Pages render; edits save; export works through native renderer; UI consistent with OVC styling + dark mode. |
+| **P7** | QA/CI/docs: JUnit tests for pure logic; Playwright smoke script + fixture under `tests/` and CI workflow (do NOT run browser here); CI/release workflow updates; README features/setup; PLAN.md checkboxes; AGENTS.md Notes; final parity sign-off against matrix + re-run upstream watch. | `mvn test` + package pass; CI yaml valid; docs updated; matrix shows coverage. |
+
+## 4. Parity matrix (Clipmint v1.9.2 → OVC)
+
+Legend: **Have** = already in OVC; **W** = wrapped Clipmint UI; **N** = native rebuild; **Skip** = intentionally not porting; **Optional**.
+
+| Clipmint feature | Strategy | Phase | Notes |
+|---|---|---|---|
+| Upload/drag-drop local video | Have | — | OVC upload page + local path select/relocate |
+| Long/large videos: MKV, WebM, OBS, fragmented MP4 | N | P5 | OVC server FFmpeg handles; add robustness checks |
+| Paste YouTube/Twitch link (yt-dlp; 720/1080/best; auto-fetch tools; 3-day cleanup) | N | P5 | Port `desktop_linkfetch.js` behaviour to Java service |
+| Subtitle import (SRT/VTT) | N | P5 | Parse to chunks, skip transcription |
+| In-browser Whisper tiny/base/small, language models, transcript cache | Skip | — | OVC uses Parakeet/Faster-Whisper large-v3 server-side |
+| PWA / Electron desktop / installers / auto-update | Optional | — | Later; OVC is a server app (maybe Docker/launcher) |
+| AI clip picking with hook/flow/value/trend virality rubric, evidence, weaknesses, titles, captions, hashtags, keywords, emojis | N | P4 | Prompt adapted from Clipmint, called through `LlmClient` |
+| Offline local fallback scorer (hook words, pacing, filler, trend) | N | P4 | Port to Java, feed `MomentScoringService` |
+| Re-analysis controls: length, count, genre, focus prompt, avoid shown moments | N | P4 | Extend existing re-analyze UI |
+| Regenerate clips / Start over; new video clears old clips | N | P4/P5 | Server-side cleanup |
+| Results grid: virality ring, factor bars, why, sort | Have/N | P4 | Moment Explorer + suggestion cards show aiMeta |
+| 9 animated caption templates (Hustle, Bounce, Highlighter, Neon, Deep Dive, Karaoke, Cinema, Marker, Clean) | W + N | P2/P3 | ASS approximation in native renderer; canvas preview in wrapped editor |
+| Caption styling: size, position, colors, uppercase, pill/box, stroke/shadow/glow | W + N | P2/P3 | Both engines read same edit config |
+| AI keyword highlights + emojis + auto-style fallback map | N | P4 | Port `EMOJI` / `HOOK_WORDS` maps (credit) |
+| Edit caption words inline, fix word everywhere, saved | W + N | P2/P6 | Server-side transcript correction endpoint |
+| Caption translation to 10 languages (revert to original) | N | P4 | LLM + per-word mapping |
+| SRT captions export | N (+W) | P3 | Native sidecar or muxed |
+| Elements: titles, text, label pills, highlighter, lower thirds, number badges, part labels, arrows, circles, underlines, boxes, comment replies, subscribe/follow buttons, emoji stickers; drag on preview + timing | W + N | P3/P6 | Native via ASS `\pos`/`\fscx`/`\t`/vector drawings + drawtext/drawbox/overlay |
+| B-roll: user images/videos, full-screen or PiP, Ken Burns slow zoom | W + N | P3/P6 | FFmpeg overlay/zoompan |
+| Timeline editor: split (S), delete, drag trim, speed 0.5–3x, volume, undo/redo, playback skipping cuts | W + N | P3/P6 | Native trim/atrim/setpts/concat; editor UI wrapped first |
+| Smart edits: pause removal jump cuts, punch-in zooms, smart/punch/off | W + N | P3/P6 | Uses word gaps + keywords for zoom beats |
+| Sound effects (subtle/punchy/off patterns) | W + N | P3 | Synthesized WAVs; no copyrighted files |
+| Hook title first 3 seconds + progress bar | W + N | P3 | ASS/drawtext/drawbox |
+| Look: 8 color presets, brightness, contrast, saturation, vignette, grain, cinematic bars | W + N | P3 | eq/colorbalance/vignette/noise/drawbox |
+| Transitions at cuts: zoom punch, flash, whip, glitch, dip to black | W + N | P3 | xfade / frame-blend tricks |
+| Aspect 9:16 / 1:1 / 16:9 + auto-reframe face tracking (speaker tracked, 2-speaker split) | W + N | P3 | MediaPipe in wrapped editor; Python MediaPipe/OpenCV optional natively; fallback motion/center |
+| Gaming layout: auto webcam detect, manual facecam + gameplay boxes, 50/50–70/30 split, facecam top/bottom, gameplay up/down (v1.9.2) | W + N | P3/P6 | Wrapped editor: full; native: box layout via overlay/crop |
+| Brand kits: logo watermark (pos/size/opacity), end-card CTA, unlimited saved profiles | N + W | P1/P3 | BrandKit entity + asset uploads |
+| Audio: voice enhance; background music with auto-ducking + volume | W + N | P3 | highpass/acompressor/loudnorm; sidechaincompress |
+| AI Coach: tips, 3 hook-title variants (apply), suggested trim (apply), post copy for TikTok, Instagram Reels, YouTube Shorts, LinkedIn, X | N | P4 | Prompt via LlmClient; copy buttons |
+| "Why this score" panel (evidence, weaknesses, live score update) | N | P4 | Moment Explorer / Studio |
+| Transcript studio: search all transcript, highlight passage → create clip; transcript drawer | W + N | P2/P6 | Wrapped Studio has it; native search + range create |
+| Cover image (PNG) export | N (+W) | P3 | FFmpeg single-frame render |
+| Export 1080p MP4 H.264/AAC (WebCodecs browser), WebM fallback, export all clips, auto-save, batch progress | W + N | P2/P3 | Browser WebCodecs in wrapped Studio; native FFmpeg render with SSE progress |
+| Keyboard shortcuts (Space, S split, undo/redo, etc.) | W + N | P2/P6 | |
+| "Nothing expires": persistent transcripts/edits | Have | — | SQLite persistence |
+| AI cloud providers (Groq/Gemini/Claude/OpenAI/OpenRouter) | Skip/Optional | — | OVC local Ollama/Bionic only (Clipmint issue #4 asks for this) |
+| Playwright smoke tests + fixture; cross-platform release CI | N | P7 | CI only — never run browser automation in this session |
+| UI motion polish (cursor ring, magnetic buttons, spotlight) | Optional | — | Nice-to-have, not parity blocker |
+
+## 5. Risks & guardrails
+
+- **Attribution/licensing:** Clipmint MIT notice + font OFL notices must ship wherever their assets/prompts are used. Do not bundle their Whisper models/ORT wasm.
+- **Wrap boundary:** wrapped UI must boot from OVC data only; no Clipmint upload/transcribe flow exposed; disabling JS fallback note.
+- **FFmpeg feature differences** across OS: detect libass/drawtext availability; fallback or warn.
+- **Large files:** avoid loading whole video into JVM heap; stream/range; wrapped editor fetches blob only when needed.
+- **Qute** parses `{...}` in inline JS — escape with `\{`.
+- **SQLite CHECK constraint** on `VideoJob.status` — any new status needs migration.
+- **Global rules:** no browser automation by the agent in this session; proper logging (LogUtil) with no empty catches; no secrets in logs (Bionic API key); no commits/pushes unless asked.
+
+## 6. Upstream watch log
+
+| Date | Upstream SHA | Version | New since last check | Action |
+|---|---|---|---|---|
+| 2026-12-30 | 5960cf9 | v1.9.2 | baseline (issues #1,#4,#5; PRs #2,#3) | parity matrix created |
+| 2026-12-30 | 5960cf9 | v1.9.2 | none (re-checked at end of implementation) | no changes; parity status in `docs/CLIPMINT-PARITY-STATUS.md` |
+
+## 7. Implementation notes (executed 2026-12-30)
+
+- **P0–P2 delivered**: MIT LICENSE, THIRD_PARTY_NOTICES, upstream watch script + baseline, Studio schema (brand_kits, job_assets, render_records, clip_suggestions.editConfig/aiMeta, video_jobs.analysisOptionsJson/mediaInfoJson), Studio API, and Track W vendored Clipmint editor under `/studio/` with `ovc-bridge.js` (boot JSON -> S.file/S.url/S.words/S.segments/S.clips, autosave PUT, wrapped export). Excluded Clipmint's Whisper stack, PWA, and cloud AI; `studio/NOTICE.md` lists every patch.
+- **P3 native engine**: `AssSubtitleBuilder` generates ASS for all 9 templates (system font mapping: Arial Black/Impact/Segoe UI/Comic Sans MS; OFL woff2 fonts remain for browser preview only) + SRT; `RenderCommandBuilder` produces FFmpeg args with inline `-filter_complex` (FFmpeg 9 removed `-filter_complex_script`) covering pieces/xfade, aspect+crop/zoom/split vstack, looks, drawtext/drawbox overlays, logo, progress bar, highpass/acompressor/loudnorm, sidechaincompress ducking, synthesized SFX; `RenderService` writes captions/filter files, runs FFmpeg async, exposes status/download/srt/cover; optional OpenCV `track_faces.py` falls back to center crop. Deviations: native auto-reframe uses per-clip average tracked center (not continuous pan); SFX native is hook pop only; B-roll Ken Burns not automated.
+- **P4 AI**: extraction prompt carries Clipmint's virality rubric (adapted to sentence indices), parsed tolerantly into `meta` and persisted in `aiMeta`; offline fallback scorer and auto-style ported in Java; `local_pick` added to MomentScoringService; `/api/jobs/{id}/suggestions/{sid}/{coach,translate,restyle}` endpoints; re-analysis options stored on VideoJob (`analysisOptionsJson`) and passed to LLM/local scorer; LLM failure/empty falls back to local scorer and job still reaches SUGGESTIONS_READY.
+- **P5 inputs**: `YtDlpImportService` downloads yt-dlp per OS/arch into `<storage>/tools`, daily update throttle, 3-day downloads cleanup, progress polling via `/api/import/link/{id}`; subtitle import via upload `subtitles` field or `POST /api/jobs/{id}/subtitles`, `continueProcessingImpl` now skips audio/transcription when a transcript is already present.
+- **P6 native studio**: `/job/{id}/studio/native` (`templates/studioNative.html` shell + `js/studio-native.js` + `ovc.css` section) with preview caption/hook/CTA/logo/overlay renderer and all editor tabs described in §3 P6.
+- **P7 tests/CI/docs**: 32 JUnit tests under `src/test/java`; `tests/fixture.mp4` (from Clipmint, attributed) + `tests/fixture.srt`; `tests/studio-smoke.mjs` (adapted from Clipmint web-smoke) + `.github/workflows/studio-smoke.yml` (CI only, not run locally); `ci.yml` now runs tests; parity status in `docs/CLIPMINT-PARITY-STATUS.md`.
+- **Verification performed locally**: `mvn test` (32 tests), `mvn -q -DskipTests package`, curl/Invoke-WebRequest smoke against dev server: wrapped static assets 200, boot JSON, edit config round-trip, manual suggestion creation, asset upload/serve/delete, brand kit CRUD, subtitle upload -> TRANSCRIPTION_REVIEW -> finalize -> local-scorer suggestions with aiMeta, reanalyze with avoid ranges, native render MP4 (h264/aac 720x1280 12s) + WebM (vp9/opus) + SRT + cover. No browser automation was executed.

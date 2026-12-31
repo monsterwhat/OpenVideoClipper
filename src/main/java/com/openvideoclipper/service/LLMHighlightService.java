@@ -12,6 +12,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -105,17 +106,27 @@ public class LLMHighlightService implements LLMProvider {
     public List<LLMProvider.Suggestion> extractHighlights(TranscriptionProvider.TranscriptionResult transcription, String userPrompt,
                                                           List<LLMProvider.Suggestion> existingClips,
                                                           List<LLMProvider.AudioEventInfo> audioEvents) {
+        return extractHighlights(transcription, userPrompt, existingClips, audioEvents, LLMProvider.AnalysisOptions.defaults());
+    }
+
+    @Override
+    public List<LLMProvider.Suggestion> extractHighlights(TranscriptionProvider.TranscriptionResult transcription, String userPrompt,
+                                                          List<LLMProvider.Suggestion> existingClips,
+                                                          List<LLMProvider.AudioEventInfo> audioEvents,
+                                                          LLMProvider.AnalysisOptions options) {
         String lockedClipsSummary = null;
         if (existingClips != null && !existingClips.isEmpty()) {
             lockedClipsSummary = buildCarryOver(existingClips);
         }
         return extractHighlightsImpl(transcription, userPrompt, lockedClipsSummary,
-            audioEvents != null ? audioEvents : List.of());
+            audioEvents != null ? audioEvents : List.of(),
+            options != null ? options : LLMProvider.AnalysisOptions.defaults());
     }
 
     private List<LLMProvider.Suggestion> extractHighlightsImpl(
             TranscriptionProvider.TranscriptionResult transcription, String userPrompt,
-            String lockedClipsSummary, List<LLMProvider.AudioEventInfo> audioEvents) {
+            String lockedClipsSummary, List<LLMProvider.AudioEventInfo> audioEvents,
+            LLMProvider.AnalysisOptions options) {
         try {
             var words = transcription.words();
             if (words.isEmpty()) return List.of();
@@ -123,12 +134,14 @@ public class LLMHighlightService implements LLMProvider {
             int segmentSize = config.getAnalysisSegmentSize();
 
             var allChunks = groupWordsIntoChunks(words, 0, words.size());
+            double minLen = options.minLen() > 0 ? options.minLen() : 10;
+            double maxLen = options.maxLen() > minLen ? options.maxLen() : 600;
 
             if (words.size() <= segmentSize) {
                 reportPhase("analyzing", 50);
-                String prompt = buildPromptSegment(words, 0, words.size(), userPrompt, allChunks, lockedClipsSummary, audioEvents);
+                String prompt = buildPromptSegment(words, 0, words.size(), userPrompt, allChunks, lockedClipsSummary, audioEvents, options);
                 String response = llmClient.generate(prompt, EXTRACTION_SCHEMA, LlmClient.ModelRole.ANALYSIS);
-                return filterAndDeduplicate(parseSuggestions(response, allChunks), 0.4);
+                return filterAndDeduplicate(parseSuggestions(response, allChunks), 0.4, minLen, maxLen);
             }
 
             int totalSegments = (int) Math.ceil((double) words.size() / segmentSize);
@@ -157,7 +170,7 @@ public class LLMHighlightService implements LLMProvider {
                 }
 
                 var segmentClips = runSegmentChain(words, segmentSize, effectivePrompt,
-                    allChunks, totalSegments, retry, lockedClipsSummary, audioEvents);
+                    allChunks, totalSegments, retry, lockedClipsSummary, audioEvents, options);
 
                 for (var clip : segmentClips) {
                     if (!containsClip(allClips, clip)) {
@@ -167,7 +180,7 @@ public class LLMHighlightService implements LLMProvider {
             }
 
             allClips = filterAndDeduplicate(allClips,
-                confidenceThresholds[Math.min(lastRetry, confidenceThresholds.length - 1)]);
+                confidenceThresholds[Math.min(lastRetry, confidenceThresholds.length - 1)], minLen, maxLen);
 
             if (allClips.isEmpty()) return allClips;
 
@@ -176,7 +189,7 @@ public class LLMHighlightService implements LLMProvider {
                 pass++;
                 int before = allClips.size();
                 reportPhase("refining_pass_" + pass, Math.min(pass * 20, 100));
-                var result = refineSuggestions(allClips, userPrompt, transcription.durationSeconds(), pass, allChunks, audioEvents);
+                var result = refineSuggestions(allClips, userPrompt, transcription.durationSeconds(), pass, allChunks, audioEvents, options);
                 allClips = result.suggestions;
                 if (result.finished || converged(before, allClips)) break;
             }
@@ -194,7 +207,8 @@ public class LLMHighlightService implements LLMProvider {
             int segmentSize, String userPrompt,
             List<WordChunk> globalChunks,
             int totalSegments, int retryIndex,
-            String lockedClipsSummary, List<LLMProvider.AudioEventInfo> audioEvents) {
+            String lockedClipsSummary, List<LLMProvider.AudioEventInfo> audioEvents,
+            LLMProvider.AnalysisOptions options) {
 
         List<LLMProvider.Suggestion> allClips = new ArrayList<>();
         int overlap = config.getAnalysisOverlapWords();
@@ -210,7 +224,7 @@ public class LLMHighlightService implements LLMProvider {
             reportPhase(phasePrefix + "segment_" + segNum + "_of_" + totalSegments,
                     (int) ((double) segNum / totalSegments * 90 / (retryIndex + 1)));
 
-            String prompt = buildPromptSegment(words, segmentStart, segmentEnd, userPrompt, globalChunks, lockedClipsSummary, audioEvents);
+            String prompt = buildPromptSegment(words, segmentStart, segmentEnd, userPrompt, globalChunks, lockedClipsSummary, audioEvents, options);
             try {
                 String response = llmClient.generate(prompt, EXTRACTION_SCHEMA, LlmClient.ModelRole.ANALYSIS);
                 var clips = parseSegmentResponse(response, globalChunks);
@@ -270,24 +284,51 @@ public class LLMHighlightService implements LLMProvider {
                                        String userPrompt,
                                        List<WordChunk> globalChunks,
                                        String lockedClipsSummary,
-                                       List<LLMProvider.AudioEventInfo> audioEvents) {
-        StringBuilder sb = new StringBuilder();
-        sb.append("You are analyzing a video transcript. ")
-          .append("The transcript was produced by ASR (speech-to-text) so some words may be misrecognized ")
-          .append("and punctuation may be missing. Ignore these transcription artifacts. ")
-          .append("Your task: extract clips based on the instructions below.\n\n");
-
+                                       List<LLMProvider.AudioEventInfo> audioEvents,
+                                       LLMProvider.AnalysisOptions options) {
         double segStart = allWords.get(fromIndex).start();
         double segEnd = allWords.get(toIndex - 1).end();
-        sb.append("Transcript excerpt from ")
-          .append(formatTime(segStart)).append(" to ").append(formatTime(segEnd))
-          .append(". Find all clip-worthy moments in this excerpt independently.\n\n");
+        double lo = options != null && options.minLen() > 0 ? options.minLen() : 15;
+        double hi = options != null && options.maxLen() > lo ? options.maxLen() : 90;
+        int wanted = options != null && options.count() > 0 ? options.count() : 0;
+        String genre = options != null && options.genre() != null && !options.genre().isBlank()
+            ? options.genre().trim() + " " : "";
+        String focus = options != null && options.focus() != null && !options.focus().isBlank()
+            ? options.focus().trim() : (userPrompt != null && !userPrompt.isBlank() ? userPrompt.trim() : "");
 
-        if (userPrompt != null && !userPrompt.isBlank()) {
-            sb.append("CLIP CRITERIA:\n")
-              .append(userPrompt.trim())
-              .append("\n\n");
+        StringBuilder sb = new StringBuilder();
+        // Prompt rubric adapted from Clipmint's aiClips() (MIT, (c) 2026 Bennett Church).
+        sb.append("You are the clip-selection engine of a short-form video tool (like OpusClip). ")
+          .append("From the timestamped transcript excerpt of a ")
+          .append(genre).append("video (excerpt ").append(formatTime(segStart)).append(" to ").append(formatTime(segEnd))
+          .append("), choose the ").append(wanted > 0 ? String.valueOf(wanted) : "best")
+          .append(" standalone moments to post as TikTok / Reels / Shorts.\n\n");
+        sb.append("The transcript was produced by ASR (speech-to-text) so some words may be misrecognized and punctuation may be missing. Ignore these transcription artifacts.\n\n");
+        sb.append("Rules:\n")
+          .append("- Each clip must be between ").append((int) lo).append(" and ").append((int) hi)
+          .append(" seconds long and make sense on its own with no prior context.\n")
+          .append("- Start exactly on a strong hook (a bold claim, question, surprising fact, conflict, or emotional line) — never mid-thought. End on a payoff or punchline, not mid-sentence.\n")
+          .append("- Use only timestamps that exist in the transcript (start = a sentence's start time, end = a sentence's end time).\n")
+          .append("- Clips must not overlap within your answer. Prefer variety of topics.\n");
+        if (!focus.isEmpty()) {
+            sb.append("- The user wants moments matching: \"").append(focus).append("\". Only pick moments relevant to that.\n");
         }
+        if (options != null && options.avoidRanges() != null && !options.avoidRanges().isEmpty()) {
+            sb.append("- The user asked for a NEW set. These moments were already suggested — pick different ones (only reuse one if nothing else is nearly as strong): ");
+            for (int i = 0; i < options.avoidRanges().size(); i++) {
+                double[] r = options.avoidRanges().get(i);
+                if (i > 0) sb.append(", ");
+                sb.append(String.format(Locale.ROOT, "%.1f-%.1f", r[0], r[1]));
+            }
+            sb.append("\n");
+        }
+        sb.append("\nScore each clip 0-99 with this rubric. Anchor every score to evidence in the transcript.\n")
+          .append("- hook (first 3 seconds): 90+ = the opening line alone would stop a stranger (bold claim, specific number, conflict, or a question they need answered). 70 = clear and relevant but ordinary. 50 = slow, generic or needs context. Under 40 = starts mid-thought or with filler.\n")
+          .append("- flow: 90+ = tight, one idea, no detours or dead air, ends on a clean payoff. 70 = mostly tight with one slow patch. 50 = rambling or the payoff is weak. Under 40 = cuts off or depends on earlier context.\n")
+          .append("- value: 90+ = a specific, surprising insight, number, story payoff or laugh the viewer would share. 70 = useful but familiar. 50 = vague or obvious. Under 40 = no takeaway.\n")
+          .append("- trend: how well this topic and format match what performs on TikTok, Reels and Shorts right now. 50 = no particular signal either way.\n")
+          .append("- virality: your overall judgment.\n")
+          .append("Calibration: in a typical video the clips should average 55-70. A clip may get 90+ only if hook, flow AND value are all 85 or higher, and at most one clip per video should reach 90 unless the material is truly exceptional. Never give round \"safe\" numbers to everything; spread the scores.\n\n");
 
         if (lockedClipsSummary != null && !lockedClipsSummary.isBlank()) {
             sb.append("These clips are already locked (do NOT re-suggest them):\n")
@@ -306,12 +347,11 @@ public class LLMHighlightService implements LLMProvider {
         }
 
         sb.append("OUTPUT FORMAT:\n")
-          .append("Return a JSON array of clip objects. ")
-          .append("Use sentence_start and sentence_end (inclusive) to identify clip boundaries:\n")
-          .append("[{\"sentence_start\":int, \"sentence_end\":int, \"title\":\"short title\", \"reason\":\"why clip-worthy\", \"confidence\":0.0-1.0}]\n\n")
-          .append("Each clip should be approximately 15-90 seconds worth of content (roughly 3-20 sentences).\n")
-          .append("If nothing clip-worthy in this segment, return [].\n")
-          .append("Return ONLY the JSON array, no other text.\n\n");
+          .append("Return ONLY a JSON array of clip objects (no markdown fences, no other text). ")
+          .append("Identify boundaries with sentence_start and sentence_end (inclusive sentence indices from the numbered transcript):\n")
+          .append("[{\"sentence_start\":int, \"sentence_end\":int, \"title\":\"punchy 3-8 word title\", \"hook_text\":\"on-screen hook, max 8 words\", \"virality\":72, \"hook\":78, \"flow\":70, \"value\":74, \"trend\":60, \"confidence\":0.0-1.0, \"evidence\":{\"hook\":\"quote the opening words + why they work or not\",\"flow\":\"...\",\"value\":\"the specific takeaway\",\"trend\":\"...\"}, \"weaknesses\":[\"the main thing holding it back\"], \"why\":\"one sentence on why this will perform\", \"reason\":\"why clip-worthy\", \"caption\":\"1-2 sentence social post caption\", \"hashtags\":[\"#tag1\",\"#tag2\",\"#tag3\"], \"keywords\":[\"money\",\"never\",\"doubled\"], \"emojis\":[{\"word\":\"money\",\"emoji\":\"💰\"}]}]\n\n")
+          .append("For captions: \"keywords\" = 6-12 single words copied exactly from inside that clip's transcript that a pro editor would color-highlight (numbers, power words, names, the punchline word). \"emojis\" = 2-5 entries, each pairing one exact word from inside the clip with one fitting emoji.\n")
+          .append("If nothing clip-worthy in this excerpt, return [].\n\n");
 
         sb.append("Transcript (sentences numbered for easy reference):\n");
 
@@ -417,6 +457,11 @@ public class LLMHighlightService implements LLMProvider {
     }
 
     private List<LLMProvider.Suggestion> filterAndDeduplicate(List<LLMProvider.Suggestion> suggestions, double minConfidence) {
+        return filterAndDeduplicate(suggestions, minConfidence, 10.0, 600.0);
+    }
+
+    private List<LLMProvider.Suggestion> filterAndDeduplicate(List<LLMProvider.Suggestion> suggestions, double minConfidence,
+                                                              double minDur, double maxDur) {
         if (suggestions == null || suggestions.isEmpty()) return suggestions;
 
         // Heuristic: filter out transcript-editing suggestions by keyword
@@ -442,10 +487,12 @@ public class LLMHighlightService implements LLMProvider {
         }
 
         // Duration + confidence gate
+        double floor = Math.max(4.0, minDur * 0.65);
+        double cap = maxDur > 0 ? maxDur * 1.25 : 600.0;
         List<LLMProvider.Suggestion> filtered = new ArrayList<>();
         for (var s : heuristicFiltered) {
             double dur = s.end() - s.start();
-            if (dur >= 10.0 && s.confidence() >= minConfidence) {
+            if (dur >= floor && dur <= cap && s.confidence() >= minConfidence) {
                 filtered.add(s);
             }
         }
@@ -481,9 +528,12 @@ public class LLMHighlightService implements LLMProvider {
     private RefineResult refineSuggestions(List<LLMProvider.Suggestion> suggestions,
                                             String userPrompt, Double totalDuration,
                                             int passNumber, List<WordChunk> allChunks,
-                                            List<LLMProvider.AudioEventInfo> audioEvents) {
+                                            List<LLMProvider.AudioEventInfo> audioEvents,
+                                            LLMProvider.AnalysisOptions options) {
         if (suggestions == null || suggestions.size() <= 1)
             return new RefineResult(suggestions, true);
+        double lo = options != null && options.minLen() > 0 ? options.minLen() : 15;
+        double hi = options != null && options.maxLen() > lo ? options.maxLen() : 90;
 
         StringBuilder sb = new StringBuilder();
         sb.append("You are a clip-curation assistant. Below are candidate clips extracted from a video. ")
@@ -534,7 +584,7 @@ public class LLMHighlightService implements LLMProvider {
         sb.append("2. Remove near-duplicates (same moment, slightly different boundaries).\n");
         sb.append("3. Adjust start/end times to natural boundaries — use the transcript text to snap to sentence boundaries.\n");
         sb.append("4. Re-rank: best, most interesting clip first.\n");
-        sb.append("5. Each clip must be 15-90 seconds duration.\n");
+        sb.append("5. Each clip must be ").append((int) lo).append("-").append((int) hi).append(" seconds duration.\n");
         sb.append("6. Keep only clips that match the user's criteria.\n\n");
 
         if (userPrompt != null && !userPrompt.isBlank()) {
@@ -565,7 +615,8 @@ public class LLMHighlightService implements LLMProvider {
                 String clipsJson = mapper.writeValueAsString(clipsList);
                 List<LLMProvider.Suggestion> refined = parseSuggestions(clipsJson);
                 if (!refined.isEmpty()) {
-                    return new RefineResult(filterAndDeduplicate(refined, 0.4), finished);
+                    refined = mergeMetaFromOriginal(refined, suggestions);
+                    return new RefineResult(filterAndDeduplicate(refined, 0.4, lo, hi), finished);
                 }
             }
             return new RefineResult(suggestions, false);
@@ -617,6 +668,28 @@ public class LLMHighlightService implements LLMProvider {
         return after > sizeBefore * 0.8;
     }
 
+    private List<LLMProvider.Suggestion> mergeMetaFromOriginal(List<LLMProvider.Suggestion> refined,
+                                                              List<LLMProvider.Suggestion> original) {
+        List<LLMProvider.Suggestion> out = new ArrayList<>();
+        for (LLMProvider.Suggestion r : refined) {
+            Map<String, Object> meta = r.meta();
+            if (meta == null || meta.isEmpty()) {
+                LLMProvider.Suggestion best = null;
+                double bestScore = 0;
+                for (LLMProvider.Suggestion o : original) {
+                    if (o.meta() == null || o.meta().isEmpty()) continue;
+                    double inter = Math.min(r.end(), o.end()) - Math.max(r.start(), o.start());
+                    double union = Math.max(r.end(), o.end()) - Math.min(r.start(), o.start());
+                    double iou = union > 0 ? inter / union : 0;
+                    if (iou > bestScore) { bestScore = iou; best = o; }
+                }
+                if (best != null && bestScore >= 0.25) meta = best.meta();
+            }
+            out.add(new LLMProvider.Suggestion(r.start(), r.end(), r.title(), r.reason(), r.confidence(), meta));
+        }
+        return out;
+    }
+
     private List<LLMProvider.Suggestion> parseSuggestions(String responseText) {
         return parseSuggestions(responseText, null);
     }
@@ -628,6 +701,8 @@ public class LLMHighlightService implements LLMProvider {
             List<Map<String, Object>> items = mapper.readValue(json, new TypeReference<>() {});
             List<LLMProvider.Suggestion> result = new ArrayList<>();
             for (Map<String, Object> item : items) {
+                double start;
+                double end;
                 Object ss = item.get("sentence_start");
                 Object se = item.get("sentence_end");
                 if (ss instanceof Number sNum && se instanceof Number eNum && globalChunks != null) {
@@ -636,26 +711,48 @@ public class LLMHighlightService implements LLMProvider {
                     if (startIdx >= 0 && startIdx < globalChunks.size()
                             && endIdx >= 0 && endIdx < globalChunks.size()
                             && endIdx >= startIdx) {
-                        double start = globalChunks.get(startIdx).start();
-                        double end = globalChunks.get(endIdx).end();
-                        String title = (String) item.getOrDefault("title", "Clip");
-                        String reason = (String) item.getOrDefault("reason", "");
-                        double confidence = toDouble(item.getOrDefault("confidence", 0.5));
-                        result.add(new LLMProvider.Suggestion(start, end, title, reason, confidence));
+                        start = globalChunks.get(startIdx).start();
+                        end = globalChunks.get(endIdx).end();
+                    } else {
                         continue;
                     }
+                } else {
+                    start = toDouble(item.get("start"));
+                    end = toDouble(item.get("end"));
                 }
-                double start = toDouble(item.get("start"));
-                double end = toDouble(item.get("end"));
-                String title = (String) item.getOrDefault("title", "Clip");
-                String reason = (String) item.getOrDefault("reason", "");
-                double confidence = toDouble(item.getOrDefault("confidence", 0.5));
-                result.add(new LLMProvider.Suggestion(start, end, title, reason, confidence));
+                if (end <= start) continue;
+                String title = str(item.get("title"), "Clip");
+                String reason = str(item.get("reason"), str(item.get("why"), ""));
+                double confidence = item.get("confidence") instanceof Number
+                    ? toDouble(item.get("confidence"))
+                    : clamp01(toDouble(item.get("virality")) / 100.0, 0.5);
+                if (confidence <= 0 && item.get("virality") instanceof Number) {
+                    confidence = clamp01(toDouble(item.get("virality")) / 100.0, 0.5);
+                }
+                Map<String, Object> meta = new LinkedHashMap<>();
+                for (String key : List.of("hook_text", "virality", "hook", "flow", "value", "trend",
+                        "evidence", "weaknesses", "why", "caption", "hashtags", "keywords", "emojis")) {
+                    if (item.containsKey(key) && item.get(key) != null) meta.put(key, item.get(key));
+                }
+                if (!meta.containsKey("hookText") && meta.get("hook_text") != null) {
+                    meta.put("hookText", meta.get("hook_text"));
+                }
+                result.add(new LLMProvider.Suggestion(start, end, title, reason, confidence, meta));
             }
             return result;
         } catch (Exception e) {
+            error("[LLMHighlightService] Failed to parse suggestions JSON: " + e.getMessage(), e);
             return List.of();
         }
+    }
+
+    private static String str(Object v, String def) {
+        return v == null ? def : String.valueOf(v);
+    }
+
+    private static double clamp01(double v, double def) {
+        if (Double.isNaN(v)) return def;
+        return Math.max(0, Math.min(1, v));
     }
 
     private String extractJsonArray(String text) {
